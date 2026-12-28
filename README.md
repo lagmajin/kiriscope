@@ -86,7 +86,9 @@ ctx.reset();
 
 `curve` はCPUとCUDAで使える輝度の変換表です。入力0〜255に対応する256バイトを渡します。連続する表を合成し、途中で分岐やexecuteがなければ上のエフェクトはCUDAで1回のディスパッチになります。
 
-## RGB・RGBA動画のCUDA処理
+## RGB・RGBA動画のGPU処理
+
+Vulkan、DirectX 12、CUDAで同じAPIを使用できます。Windowsでは `Context.open(Backend.vulkan, "build/kiri_vk.dll")` または `Context.open(Backend.directX12, "build/kiri_dx12.dll")` で実行先を選びます。[OpenCV CUDA版との速度と精度の比較](benchmarks/gpu/README.md)。
 
 `kiriscope.compute` の `Context.video` はRGB8またはRGBA8を扱います。入力は行間に余白のない左上始まりのバイト列です。連番では同じパイプラインを使い続けると、作業領域と前回の出力がGPUに残ります。
 

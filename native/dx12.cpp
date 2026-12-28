@@ -1,5 +1,7 @@
 #include "api.h"
 #include "dx.h"
+#include "dxvideo.h"
+#include "video.h"
 #include <d3d12.h>
 #include <windows.h>
 #include <wrl/client.h>
@@ -102,25 +104,94 @@ struct Device {
     check(fence->SetEventOnCompletion(serial, nullptr));
     check(device->GetDeviceRemovedReason());
   }
-  void upload(Storage &dst, Request &r) {
+  void upload(Storage &dst, Request &r, VideoJob *videoJob = nullptr) {
     void *mapped;
     D3D12_RANGE empty{};
     check(staging->Map(0, &empty, &mapped));
-    memcpy(mapped, r.host, r.bytes());
+    if (videoJob)
+      transfer(*videoJob, mapped);
+    else
+      memcpy(mapped, r.host, r.bytes());
     staging->Unmap(0, nullptr);
     begin();
     cmd->CopyBufferRegion(dst.Get(), 0, staging.Get(), 0, r.bytes());
     end();
   }
-  void download(Storage &src, Request &r) {
+  void download(Storage &src, Request &r, VideoJob *videoJob = nullptr) {
     begin();
     cmd->CopyBufferRegion(readback.Get(), 0, src.Get(), 0, r.bytes());
     end();
     void *mapped;
     D3D12_RANGE empty{};
     check(readback->Map(0, nullptr, &mapped));
-    memcpy(r.host, mapped, r.bytes());
+    if (videoJob)
+      transfer(*videoJob, mapped);
+    else
+      memcpy(r.host, mapped, r.bytes());
     readback->Unmap(0, &empty);
+  }
+  ComPtr<ID3D12RootSignature> videoRoot;
+  ComPtr<ID3D12PipelineState> videoPipeline;
+  Storage params, dummy;
+
+  void initVideo() {
+    D3D12_ROOT_PARAMETER slots[5]{};
+    for (int i = 0; i < 3; ++i) {
+      slots[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+      slots[i].Descriptor.ShaderRegister = i;
+    }
+    slots[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+    slots[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    slots[4].Constants.Num32BitValues = 4;
+    D3D12_ROOT_SIGNATURE_DESC desc{5, slots};
+    ComPtr<ID3DBlob> blob;
+    check(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1,
+                                      &blob, nullptr));
+    check(device->CreateRootSignature(0, blob->GetBufferPointer(),
+                                      blob->GetBufferSize(),
+                                      IID_PPV_ARGS(&videoRoot)));
+    D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
+    pd.pRootSignature = videoRoot.Get();
+    pd.CS = {videoShader, sizeof(videoShader)};
+    params = buffer(paramBytes, D3D12_HEAP_TYPE_UPLOAD,
+                    D3D12_RESOURCE_STATE_GENERIC_READ);
+    dummy = buffer(16, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
+    check(
+        device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&videoPipeline)));
+  }
+  void video(VideoJob &j) {
+    if ((j.w + 31) / 32 > 65535)
+      throw std::runtime_error("Video too wide for DX12");
+    if (!videoPipeline)
+      initVideo();
+    void *mapped;
+    D3D12_RANGE empty{};
+    check(params->Map(0, &empty, &mapped));
+    memcpy(mapped, j.lut, paramBytes);
+    params->Unmap(0, nullptr);
+    bool blur = j.op == 3 || j.op == 5, mix = j.op == 4 || j.op == 5;
+    begin();
+    cmd->SetPipelineState(videoPipeline.Get());
+    cmd->SetComputeRootSignature(videoRoot.Get());
+    ID3D12Resource *resources[] = {
+        static_cast<Storage *>(j.frame)->Get(),
+        blur ? static_cast<Storage *>(j.scratch)->Get() : dummy.Get(),
+        mix ? static_cast<Storage *>(j.history)->Get() : dummy.Get()};
+    for (int i = 0; i < 3; ++i)
+      cmd->SetComputeRootUnorderedAccessView(
+          i, resources[i]->GetGPUVirtualAddress());
+    cmd->SetComputeRootShaderResourceView(3, params->GetGPUVirtualAddress());
+    for (int pass = 0; pass < (blur ? 2 : 1); ++pass) {
+      if (pass) {
+        D3D12_RESOURCE_BARRIER barrier{};
+        barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        cmd->ResourceBarrier(1, &barrier);
+      }
+      int config[] = {j.w, j.h, j.op, pass};
+      cmd->SetComputeRoot32BitConstants(4, 4, config, 0);
+      cmd->Dispatch((j.w + 31) / 32, (j.h + 7) / 8, 1);
+    }
+    end();
   }
   void dispatch(Storage &src, Storage &dst, Request &r) {
     begin();
@@ -137,4 +208,8 @@ struct Device {
 };
 EXPORT int kiriscope_v2_dx12(void **state, Request *r) {
   return invoke<Device>(state, r);
+}
+
+EXPORT int kiriscope_video_v1(void *state, VideoJob *job) {
+  return submitVideo<Device>(state, job);
 }

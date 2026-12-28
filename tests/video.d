@@ -1,3 +1,4 @@
+import std.conv : to;
 import kiriscope.compute;
 import kiriscope : Image;
 import std.exception : assertThrown;
@@ -5,7 +6,7 @@ import std.stdio;
 import std.math : abs;
 
 void main(string[] args) {
-    auto ctx=Context.open(Backend.cuda,args.length>1?args[1]:"kiri_cuda.dll");
+    auto ctx=Context.open(args.length>2?args[2].to!Backend:Backend.cuda,args.length>1?args[1]:"kiri_cuda.dll");
     scope(exit) ctx.close();
     foreach (c; [3u,4u]) {
         auto pipe=ctx.video(67,35,c);

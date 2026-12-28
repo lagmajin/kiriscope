@@ -196,10 +196,8 @@ final class Context {
             version (Windows) ctx.curveRun = cast(CurveRun)GetProcAddress(ctx.handle, "kiriscope_curve_v1");
             else ctx.curveRun = cast(CurveRun)dlsym(ctx.handle, "kiriscope_curve_v1");
         }
-        if (backend == Backend.cuda) {
-            version (Windows) ctx.videoRun = cast(VideoRun)GetProcAddress(ctx.handle, "kiriscope_video_v1");
-            else ctx.videoRun = cast(VideoRun)dlsym(ctx.handle, "kiriscope_video_v1");
-        }
+        version (Windows) ctx.videoRun = cast(VideoRun)GetProcAddress(ctx.handle, "kiriscope_video_v1");
+        else ctx.videoRun = cast(VideoRun)dlsym(ctx.handle, "kiriscope_video_v1");
         if (!ctx.run) {
             ctx.close();
             throw new Exception("Missing entry point " ~ symbol);
@@ -433,7 +431,7 @@ final class VideoPipeline {
     private VideoJob job;
     private bool loaded, pendingBlur;
     private this(Context owner, uint w, uint h, uint channels) {
-        enforce(!owner.closed && owner.videoRun !is null, "CUDA video extension required");
+        enforce(!owner.closed && owner.videoRun !is null, "Video extension required");
         enforce(w && h && h <= 65535*8 && w <= (1u<<25)/h && (channels==3 || channels==4),
                 "Expected packed RGB8 or RGBA8 up to 32M pixels");
         ctx = owner;

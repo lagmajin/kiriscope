@@ -74,3 +74,5 @@ curl.exe -fL https://raw.githubusercontent.com/lagmajin/ArtifactStudio/bece3e84a
 if ((Get-FileHash orbit.mp4).Hash -ne '3C4847755A0336F02DB3D142C2E1405058ADC039B7C1EE2232E8C2C79DA6CA6B') { throw 'Unexpected input' }
 ./benchmarks/windows.ps1 -Video orbit.mp4 -Arch sm_89
 ~~~
+
+[OpenCV CUDA版とVulkan、DirectX 12、CUDAの比較](gpu/README.md)では同じ60フレームを使い、各GPU実装の処理時間とホスト往復込みの時間を分けて測定した。

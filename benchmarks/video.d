@@ -1,3 +1,4 @@
+import std.conv : to;
 import kiriscope.compute;
 import std.algorithm;
 import std.math;
@@ -7,7 +8,11 @@ import std.exception;
 import std.file : read;
 
 extern(C) int configure(int,const(ubyte)*,int);
-extern(C) void compareFrame(int,int,int,int,ubyte*,ubyte*,int);
+version(CVcuda) {
+    extern(C) long compareCuda(int,int,int,ubyte*,ubyte*,int);
+    extern(C) void closeCuda();
+}
+else extern(C) void compareFrame(int,int,int,int,ubyte*,ubyte*,int);
 
 struct Timing {
     long[] samples;
@@ -18,8 +23,8 @@ struct Timing {
     }
 }
 void main(string[] args) {
-    enforce(args.length==3,"video input.rgb cuda-library");
-    auto ctx=Context.open(Backend.cuda,args[2]);
+    enforce(args.length==3 || args.length==4,"video input.rgb library [backend]");
+    auto ctx=Context.open(args.length>3?args[3].to!Backend:Backend.cuda,args[2]);
     scope(exit) ctx.close();
     enum w=1080,h=1920,n=w*h;
     auto raw=cast(ubyte[])read(args[1]);
@@ -33,13 +38,15 @@ void main(string[] args) {
     foreach(k;0..3) foreach(i;0..256) {
         composed.map[k][i]=d.map[k][b.map[k][a.map[k][i]]];
     }
-    writeln("channels,mode,threads,opencv_ms,p95,gpu_resident_ms,p95,gpu_total_ms,p95,mae,max,alpha_mae,alpha_max");
+    version(CVcuda) writeln("channels,mode,cv_cuda_ms,cv_cuda_p95,cv_total_ms,cv_total_p95,kiri_ms,kiri_p95,kiri_total_ms,kiri_total_p95,mae,max,alpha_mae,alpha_max");
+    else writeln("channels,mode,threads,opencv_ms,p95,gpu_resident_ms,p95,gpu_total_ms,p95,mae,max,alpha_mae,alpha_max");
     foreach(c;[3,4]) {
         auto src=new ubyte[n*c],cpu=src.dup,gpu=src.dup;
         foreach(mode;0..3) {
             auto threads=configure(c,composed.map[0].ptr,-1);
             auto pipe=ctx.video(w,h,c);
-            Timing refTime,resident,total;
+            enforce(threads>=0,"OpenCV initialization");
+            Timing refTime,refResident,resident,total;
             ulong sum,alphaSum;
             int peak,alphaPeak;
             foreach(t;-5..60) {
@@ -51,8 +58,13 @@ void main(string[] args) {
                     src[i*4+3]=cast(ubyte)(i%w+frame*7);
                 }
                 auto sw=StopWatch(AutoStart.yes);
-                compareFrame(mode,w,h,c,src.ptr,cpu.ptr,t<=0);
+                version(CVcuda) auto cudaNs=compareCuda(mode,w,h,src.ptr,cpu.ptr,t<=0);
+                else compareFrame(mode,w,h,c,src.ptr,cpu.ptr,t<=0);
                 auto rc=sw.peek.total!"nsecs";
+                version(CVcuda) {
+                    enforce(cudaNs>=0,"OpenCV CUDA execution");
+                    if(t>=0)refResident.add(cudaNs);
+                }
                 auto initial=ctx.stats;
                 sw.reset();
                 pipe.upload(src);
@@ -74,9 +86,12 @@ void main(string[] args) {
                     if(c==4 && i%4==3){alphaSum+=err;alphaPeak=max(alphaPeak,err);}
                 }
             }
-            writef("%d,%s,%d",c,["curve","blur","video"][mode],threads);
+            writef("%d,%s",c,["curve","blur","video"][mode]);
+            version(CVcuda) refResident.print();
+            else writef(",%d",threads);
             refTime.print();resident.print();total.print();
             writefln(",%.7f,%d,%.7f,%d",sum/(60.0*n*c),peak,alphaSum/(60.0*n),alphaPeak);
+            version(CVcuda) closeCuda();
             enforce(peak <= [0,1,3][mode]);
             ctx.reset();
         }

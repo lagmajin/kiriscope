@@ -5,8 +5,8 @@
 | 実行先 | 入力言語 | ビルド | 検証範囲 |
 |---|---|---|---|
 | CPU | D | DUB | Linuxで実行 |
-| Vulkan Compute | GLSL または HLSL → SPIR-V | Linux、Vulkan-Hpp | Mesa lavapipeで両言語を実行 |
-| DirectX 12 Compute | HLSL → DXIL | Windows SDK、DXC | DXIL生成、MinGWでDLLまでクロスビルド。Windows実行未確認 |
+| Vulkan Compute | GLSL または HLSL → SPIR-V | Linux / Windows、Vulkan-Hpp | 基本処理はMesa lavapipe、動画はWindowsのRTX 4070 Tiで実測 |
+| DirectX 12 Compute | HLSL → DXIL | Windows SDK、DXC | WindowsのRTX 4070 Tiで基本処理と動画を実測 |
 | CUDA（任意） | CUDA C++ | NVIDIA CUDA Toolkit | Linuxでnvcc 13.1によるビルドとドライバエラーの伝達を確認。WindowsでRTX 4070 Tiにより追跡とカーブを実測 |
 
 Dの公開APIは全実行先で共通です。標準のDUBビルドにはGPU用SDKは不要です。ネイティブ部分はC++17の共有ライブラリで、D側が指定したファイルをプロセス内で実行します。信頼できるライブラリだけを指定してください。読み込み失敗やデバイスエラーは例外になります。実行先を自動で切り替えることはありません。
@@ -64,14 +64,22 @@ CUDA側の追加エントリは kiriscope_tracking_v1 と kiriscope_curve_v1。�
 - matchTemplates は参照位置と探索中心を同じ個数で渡す。探索半径0〜64、窓の半径1〜63。全点分の探索候補は合計2^26以下。スコアマップは候補あたり8バイト。境界では完全な窓のみを評価する。
 - opticalFlow は窓半径1〜7、縮小段数0〜15。画像サイズに従い縮小を打ち切る。1点を1ワープで処理し、入力とピラミッドを往復で共有する。
 - 追跡の作業領域はグラフの空きスロットから借り、同期後に返す。statsの確保・再利用・予約バイトに含まれる。uploads、downloads、dispatchesは画像グラフ専用で、追跡内部の処理を含まない。
-- curve はノード作成時に表をコピーし、実行時に連続区間をDで合成する。分岐点や次のSobelの手前で区切る。CUDAでは合成表をカーネル引数で渡し、端数処理済みの8ビット輝度を添字にする。VulkanとDirectX 12は追加API未対応。
+- curve はノード作成時に表をコピーし、実行時に連続区間をDで合成する。分岐点や次のSobelの手前で区切る。CUDAでは合成表をカーネル引数で渡し、端数処理済みの8ビット輝度を添字にする。この輝度グラフ用APIと追跡はCUDA限定。下記VideoPipelineのcurveは3バックエンド共通。
 
 ## RGBとRGBAの動画処理
 
-追加エントリは kiriscope_video_v1。CUDAライブラリを再ビルドする。従来のImageや輝度グラフとは独立した可変のVideoPipelineを使う。生成時にチャンネル数3または4を選ぶ。総画素数は2^25、高さは524,280まで。デコードとエンコードは呼び出し側で行う。
+追加エントリは kiriscope_video_v1。使用するVulkan、DirectX 12、CUDAのライブラリを再ビルドする。従来のImageや輝度グラフとは独立した可変のVideoPipelineを使う。生成時にチャンネル数3または4を選ぶ。総画素数は2^25、高さは524,280まで。デコードとエンコードは呼び出し側で行う。
 
 1. uploadで現在のフレームを置き換える。未実行の操作は破棄され、履歴は残る。前のフレームの処理は次のupload前にexecute、temporalまたはdownloadで確定する。
 2. curveはチャンネル別の表を順序どおり合成する。RGBで4番目の表は無視する。blurは正のσ、半径ceil(3σ)が32以下。端を複製し、水平の共有メモリに左右の重複画素を読み込む。直前のカーブをここで実行し、縦パスにfloat4の画像を渡す。半径5で1成分のカーネル項数は直接畳み込み121から水平11＋垂直11へ減る。速度比は別途実測する。
 3. blurの後にcurveや別のblurを置くと、順序を保つため先行のぼかしを確定する。ストレートα指定時は水平パスの前でRGBにαを乗じ、垂直和をαで割る。αが8ビットで0に丸まる場合はRGBも0とする。自動の線形光変換はない。
 4. temporalは直前のぼかしがあればその垂直パスで量子化した後、各成分を (現在×(256−重み)＋履歴×重み＋128) >> 8 で合成する。重みは0〜256。初回とカット時は現在値を使う。履歴は直近のtemporal出力であり、それ以降の演算は含まない。透過色の平滑化も各成分独立のため、必要なら乗算済み入力で処理する。
 5. downloadは保留中の処理を同期しホストへコピーする。中間画像や履歴のホスト転送は不要。動画全体を一括常駐させる必要もない。1画素あたりフレーム4 B、必要になった時点で作業領域16 Bと履歴4 Bをプールから確保する。全機能使用時の要求量は1080×1920で49,766,400 B。再利用するスロットの容量が大きい場合は予約量がこれを上回る。Context.resetは履歴を含む全ハンドルを無効にするため、クリップ終了時に呼ぶ。
+
+### VulkanとDirectX 12の動画用シェーダー
+
+Windows x64ではVulkan SDK、DXC、clang++、MSVCを利用する。x64 Native ToolsのPowerShellで ./build-vulkan.ps1 と ./build-dx12.cmd を実行する。出力は build/kiri_vk.dll と build/kiri_dx12.dll。Linuxのbuild-vulkan.shは通常のフィルタの言語にかかわらず、動画用HLSLをglslangValidatorでSPIR-Vに変換する。今回の実機テストはWindowsのみ。
+
+両APIでshaders/video.hlslを共有し、DXCでSPIR-VとDXILに変換する。1グループは32×8スレッド、横パスの重複領域は共有メモリに格納する。縦パスの前にVulkanのcomputeバリアまたはDirectX 12のUAVバリアを挿入し、1回のコマンド送信で完了を待つ。GPUではRGBも4バイトに展開する。CPUの転送用メモリへの変換と読み戻しを含めた速度は[実測表](../benchmarks/gpu/README.md)を参照。
+
+VulkanはディスクリートGPUを優先し、CPU用にはホスト可視かつコヒーレントなメモリのうちキャッシュ可能なものを優先する。DirectX 12は既定デバイスを使う。幅は両APIとも32×65535以下、Vulkanの中間画像はデバイスのmaxStorageBufferRange以下。外部テクスチャの直接共有、動画の復号とエンコードは含まない。
