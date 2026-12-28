@@ -1140,3 +1140,71 @@ unittest{
     assert(archivedAppearance(h,[1,3,10],11,7,2)==h[0..2]);
     assert(!archivedAppearance(h,[1,3,10],11,8,2).length);
 }
+
+/// Fuse two independent similarity scores. Caller supplies normalized descriptors.
+double archiveFusion(double appearance,double color,double colorWeight){
+    enforce(colorWeight>=0&&colorWeight<=1&&isFinite(appearance)&&isFinite(color));
+    return appearance+(color-appearance)*colorWeight;
+}
+unittest{
+    assert(archiveFusion(.5,1,.25)==.625);
+}
+
+/// Blend the latest five observations with the best earlier five-frame view.
+/// History ends at the last permitted reference. Never include the withheld gap.
+double multiViewAppearance(const(float)[] query,const(float[])[] history,double weight){
+    enforce(history.length>=5&&weight>=0&&weight<=1);
+    auto latest=recentAppearance(query,history[$-5..$],1);
+    double strongest=latest;
+    for(size_t i=0;i+5<=history.length-5;i+=5){
+        auto candidate=recentAppearance(query,history[i..i+5],1);
+        if(candidate>strongest)strongest=candidate;
+    }
+    return latest+weight*(strongest-latest);
+}
+unittest{
+    float[][] views;
+    foreach(i;0..10)views~=i<5?[1f,0f]:[0f,1f];
+    assert(multiViewAppearance(views[0],views,.5)==.5);
+}
+
+/// Average OSNet query scores over consecutive observations of a new track.
+double trackletAppearance(const(float[])[] queries,const(float[])[] history){
+    enforce(queries.length>0);
+    double total=0;
+    foreach(q;queries)total+=recentAppearance(q,history,1);
+    return total/queries.length;
+}
+unittest{
+    float[][] q=[[1f,0f],[0f,1f]];
+    assert(trackletAppearance(q,q[0..1])==.5);
+}
+
+/// Mean of unit vectors. Its length encodes agreement, so do not normalize again.
+double[] descriptorMean(const(float[])[] vectors){
+    import std.math : sqrt;
+    enforce(vectors.length&&vectors[0].length);
+    auto result=new double[vectors[0].length];
+    result[]=0;
+    foreach(v;vectors){
+        enforce(v.length==result.length);
+        double energy=0;
+        foreach(x;v)energy+=double(x)*x;
+        enforce(isFinite(energy)&&energy>0);
+        double factor=1/(vectors.length*sqrt(energy));
+        foreach(i,x;v)result[i]+=factor*x;
+    }
+    return result;
+}
+
+double meanAgreement(const(double)[] a,const(double)[] b){
+    enforce(a.length&&a.length==b.length);
+    double s=0;
+    foreach(i,x;a)s+=x*b[i];
+    enforce(isFinite(s));
+    return s;
+}
+unittest{
+    float[][] q=[[1f,0f],[0f,2f]],h=[[3f,0f],[0f,4f]];
+    assert(meanAgreement(descriptorMean(q),descriptorMean(h))==trackletAppearance(q,h));
+}

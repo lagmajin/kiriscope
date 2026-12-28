@@ -294,11 +294,15 @@ __global__ void adaptivePatch(const unsigned char* ref,const unsigned char* prev
             min(first,learned)+3*(abs(dx)+abs(dy));
         if(mode==13&&p.z)cost=recent+min(learned,1100)/3+6*(abs(dx)+abs(dy));
         if(mode==14&&p.z)cost=recent+min(learned,1100)/8+4*(abs(dx)+abs(dy));
-        if(mode>=15&&p.z)cost=recent+min(learned,1100)/5+9*(abs(dx)+abs(dy));
+        if(mode>=15&&p.z){
+            int penalty=mode==19?11:mode==20?13:mode==21?16:mode==22?20:mode==23?8:mode==24?10:mode==25?12:9;
+            cost=recent+min(learned,1100)/5+penalty*(abs(dx)+abs(dy));
+        }
         if(!p.z&&mode>=16){
             // Re-rank using the weaker reference as corroboration.
             int disagreement=abs(first-learned);
-            cost+=disagreement/(mode==16?8:mode==17?4:2);
+            if(mode>=26&&mode<=28)cost+=(mode==26?-2:mode==27?3:6)*(abs(dx)+abs(dy));
+            cost+=disagreement/(mode==16||mode>=19?8:mode==17?4:2);
         }
         if(mode==10&&p.z)cost+=min(first,1000)/8;
         if(!p.z&&mode>=7&&mode<=8){
@@ -326,7 +330,7 @@ __global__ void adaptivePatch(const unsigned char* ref,const unsigned char* prev
             first+=min(60,abs(v-int(ref[(seed.y+b)*w+seed.x+a])));
             learned+=min(60,abs(v-int(patch[i])));
         }
-        bool ok=min(first,learned)<=49*(p.z?24:(mode>=13?19:mode>=11?16:mode>=9?24:19))||(p.z&&recent<=49*(mode==12?16:18));
+        bool ok=min(first,learned)<=49*(p.z?24:(mode>=13?19:mode>=11?16:mode>=9?24:19))||(p.z&&recent<=49*(mode==12?16:mode==29?20:mode==30?22:mode==31?24:mode==32?15:18));
         if(ok&&p.z&&recent<49*10&&learned<49*20)
             for(int i=0;i<49;i++)patch[i]=(3*patch[i]+cur[(y+i/7-3)*w+x+i%7-3]+2)/4;
         if(mode>=4){
@@ -451,4 +455,62 @@ EXPORT int kiriConsensus17Stream(PatchRing** state,const unsigned char* pixels,i
 
 EXPORT int kiriConsensus18Stream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
     return anchorImpl(state,pixels,w,h,rows,count,18);
+}
+
+EXPORT int kiriDamped19Stream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+    return anchorImpl(state,pixels,w,h,rows,count,19);
+}
+
+EXPORT int kiriDamped20Stream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+    return anchorImpl(state,pixels,w,h,rows,count,20);
+}
+
+EXPORT int kiriDamped21Stream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+    return anchorImpl(state,pixels,w,h,rows,count,21);
+}
+
+EXPORT int kiriDamped22Stream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+    return anchorImpl(state,pixels,w,h,rows,count,22);
+}
+
+
+EXPORT int kiriDamped23Stream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+    return anchorImpl(state,pixels,w,h,rows,count,23);
+}
+
+EXPORT int kiriDamped24Stream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+    return anchorImpl(state,pixels,w,h,rows,count,24);
+}
+
+EXPORT int kiriDamped25Stream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+    return anchorImpl(state,pixels,w,h,rows,count,25);
+}
+
+EXPORT int kiriDamped26Stream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+    return anchorImpl(state,pixels,w,h,rows,count,26);
+}
+
+EXPORT int kiriDamped27Stream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+    return anchorImpl(state,pixels,w,h,rows,count,27);
+}
+
+EXPORT int kiriDamped28Stream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+    return anchorImpl(state,pixels,w,h,rows,count,28);
+}
+
+
+EXPORT int kiriRecent29Stream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+    return anchorImpl(state,pixels,w,h,rows,count,29);
+}
+
+EXPORT int kiriRecent30Stream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+    return anchorImpl(state,pixels,w,h,rows,count,30);
+}
+
+EXPORT int kiriRecent31Stream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+    return anchorImpl(state,pixels,w,h,rows,count,31);
+}
+
+EXPORT int kiriRecent32Stream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+    return anchorImpl(state,pixels,w,h,rows,count,32);
 }

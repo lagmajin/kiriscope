@@ -348,3 +348,10 @@ For a 16-frame online window with 8 new frames, write the encoder output into th
 - verifyGlass checks newly filled pixels against either CNN logit. Test a floor of −0.45 after cleanGlass(mask, 256, 16, 256, true) on the Lab masks. The threshold depends on model calibration.
 - archivedAppearance expects sorted timestamps. It excludes the most recent gap frames and the current frame. Use recentAppearance on a nonempty result. Long gaps need explicit rejection and independent ID labels for validation.
 - strandChoice compares edge and temporal errors from annotated calibration frames. Supply the bypass first. A correction must reduce both errors to qualify. Without annotations retain bypass.
+
+### Temporal evidence and held-out tests
+
+- Offline recovery can review a rejected point using next-frame visibility, displacement and recoveryDifference on two grayscale frames. This costs one frame of latency. The extra hits also introduce false visibility. The damped and recent CUDA patch streams are experimental variants of the consensus stream.
+- For delayed identity decisions, use descriptorMean on up to three new observations and on five stored observations, then meanAgreement. Normalize each descriptor before averaging. Do not renormalize the mean. trackletAppearance is the direct reference. The Lab also evaluates color blending and a maximum over earlier views. Strongest matches can favor IDs with more history.
+- StrandProxy uses a second alpha estimate and low-motion changes without calibration labels. Strict strandChoice can return zero for all clips. Relaxation can worsen real edges. Keep bypass available.
+- On unseen Trans10K-v2 masks the previous 16-pixel component rule with verifyGlass reduced both false positives and true positives. Preserve the unfiltered option when recall matters. The six-entry CoTracker graph cache also remains opt-in because repeated times varied.

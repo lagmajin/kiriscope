@@ -1643,3 +1643,30 @@ unittest{
     double[2][] losses=[[1.,1.],[1.1,.5],[.95,.95],[.99,.7]];
     assert(strandChoice(losses)==2&&strandChoice(losses[0..2])==0);
 }
+
+/// No ground truth input. Compare against an independent alpha estimate on mixed
+/// pixels and measure flicker on low-motion pixels across adjacent frames.
+struct StrandProxy {
+    double boundary=0,change=0;
+    long mixed,stable;
+    void observe(float current,float reference,float previous,float delta,bool hasPrevious,float referenceStep=0){
+        import std.math : abs;
+        if(reference>.05f&&reference<.95f){
+            boundary+=abs(current-reference);
+            ++mixed;
+        }
+        if(hasPrevious&&delta<.05f){
+            change+=abs(current-previous-referenceStep);
+            ++stable;
+        }
+    }
+    double[2] errors()const{
+        return [mixed?boundary/mixed:0.,stable?change/stable:0.];
+    }
+}
+unittest{
+    StrandProxy p;
+    p.observe(.5f,.75f,0,0,false);
+    p.observe(.75f,.75f,.5f,0,true);
+    assert(p.errors()==[.125,.25]);
+}

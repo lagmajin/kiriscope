@@ -1193,3 +1193,35 @@ unittest{
     assert(layout.elements(true)==4000&&layout.elements(false)==3840);
     assertThrown(FeatureTiles(4,95,10,2,1).elements(true));
 }
+
+/// Offline review with one frame of latency. Keep the current predicted position.
+bool reviewVisibility(float visibility,float nextVisibility,float dx,float dy,float radius){
+    enforce(radius>=0&&isFinite(radius));
+    return visibility>.5f||(radius>0&&nextVisibility>.5f&&dx*dx+dy*dy<=radius*radius);
+}
+unittest{
+    assert(reviewVisibility(0,1,3,4,5));
+    assert(!reviewVisibility(0,1,3,4,4));
+    assert(!reviewVisibility(0,0,0,0,4));
+}
+
+/// Mean absolute intensity difference on a 7x7 patch, with replicated edges.
+double recoveryDifference(const(ubyte)[] before,const(ubyte)[] after,int w,
+                          float x,float y,float u,float v){
+    import std.math : abs;
+    enforce(w>0&&before.length&&before.length==after.length&&before.length%w==0&&before.length<int.max);
+    if(!isFinite(x)||!isFinite(y)||!isFinite(u)||!isFinite(v))return double.infinity;
+    int h=cast(int)before.length/w;
+    int index(float a,float b,int dx,int dy){
+        return clamp(cast(int)round(clamp(b,0f,float(h-1)))+dy,0,h-1)*w+
+               clamp(cast(int)round(clamp(a,0f,float(w-1)))+dx,0,w-1);
+    }
+    int sum;
+    foreach(j;-3..4)foreach(i;-3..4)
+        sum+=abs(int(before[index(x,y,i,j)])-int(after[index(u,v,i,j)]));
+    return sum/49.;
+}
+unittest{
+    ubyte[] a=[7],b=[1];
+    assert(recoveryDifference(a,b,1,0,0,0,0)==6);
+}
