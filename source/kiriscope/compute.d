@@ -1032,9 +1032,58 @@ final class ChangedRowsVideo {
     }
     /// Retain immutable frame storage. Include both blur margins in the cutoff.
     /// A full pass avoids the scratch-to-result copy for broad changes.
-    const(ubyte)[] processAuto(immutable(ubyte)[] frame,double fullFraction=0.75){
+    private double threshold=0.75;
+    private double candidate=0.75,estimatedSaving=0;
+    double fullThreshold() const {return threshold;}
+    double measuredCandidate() const {return candidate;}
+    double estimatedFractionSaved() const {return estimatedSaving;}
+    const(ubyte)[] processAuto(immutable(ubyte)[] frame){
+        return processAuto(frame,threshold);
+    }
+    const(ubyte)[] processAuto(immutable(ubyte)[] frame,double fullFraction){
         enforce(fullFraction>0 && fullFraction<=1);
         return updateRows(frame,true,fullFraction);
+    }
+    /// Profile this device, extent, format and effect before playback.
+    /// Invalidates the borrowed output. The next update starts from a full frame.
+    double calibrate(immutable(ubyte)[] sample){
+        import std.datetime.stopwatch : StopWatch;
+        import std.algorithm : sort;
+        pipe.checkFrame();
+        enforce(sample.length==output.length);
+        scope(exit){ready=false;previous=null;transferred=0;}
+        ready=false;
+        processAuto(sample);
+        // Minimize total median cost over a uniform grid of transfer heights.
+        double sum=0,minimum=0,choice=0.25;
+        double fixedCost=0,fixedDelta=0;
+        foreach(pct;[30u,40u,50u,60u,70u,80u,90u]){
+            uint rows=cast(uint)(ulong(height)*pct/100);
+            if(rows<=4*radius || rows>=height)continue;
+            uint start=(height-rows)/2+2*radius;
+            auto alt=sample.dup;
+            foreach(ref p;alt[start*stride..(start+rows-4*radius)*stride])p^=127;
+            auto other=alt.idup;
+            long[5][2] times;
+            foreach(t;0..5)foreach(j;0..2){
+                int full=(j+t)%2;
+                auto frame=j==0?other:sample;
+                StopWatch clock;clock.start();
+                updateRows(frame,true,full?0.0:1.0);
+                clock.stop();
+                times[full][t]=clock.peek.total!"nsecs";
+            }
+            foreach(ref values;times)sort(values[]);
+            sum+=double(times[0][2])-times[1][2];
+            fixedCost+=times[pct<75?0:1][2];
+            if(pct<75)fixedDelta=sum;
+            if(sum<minimum){minimum=sum;choice=(pct+5)/100.0;}
+        }
+        // Do not replace the default when the estimated benefit is within noise.
+        candidate=choice;
+        estimatedSaving=fixedCost>0?(fixedDelta-minimum)/fixedCost:0;
+        threshold=estimatedSaving>0.04?choice:0.75;
+        return threshold;
     }
     private const(ubyte)[] updateRows(const(ubyte)[] frame,bool retain,double cutoff){
         import std.algorithm : min;

@@ -315,6 +315,25 @@ final class PlaneIdentities {
     /// Enable before the first update. Best for targets fixed to the scene.
     /// Uses a separate center-patch gate for camera motion proposals.
     bool bridgeGaps;
+    bool fastMotion;
+    bool normalizeExposure;
+    private static void compensate(ref Image im,const Image key){
+        // Estimate a global offset from distributed samples. Ignore localized changes.
+        int[511] hist;
+        int count;
+        foreach(size_t i;0..(im.pixels.length+30)/31){
+            int k=cast(int)(31*i);
+            hist[255+int(im.pixels[k])-key.pixels[k]]++;
+            count++;
+        }
+        int mid=0,n=0;
+        while(mid<510 && n+hist[mid]<=(count-1)/2)n+=hist[mid++];
+        int offset=mid-255,agree=0;
+        if(abs(offset)<6 || abs(offset)>96)return;
+        foreach(i;mid-16..mid+17)agree+=hist[i];
+        if(agree*2<count)return;
+        foreach(ref p;im.pixels)p=cast(ubyte)max(0,min(255,int(p)-offset));
+    }
     bool rescueMotion;
     bool rejectLookalikes;
 
@@ -682,6 +701,7 @@ final class PlaneIdentities {
     PlaneIdentity[] update(const Image frame,Context gpu=null){
         enforce(entries.length && frame.width==width && frame.height==height);
         auto im=frame.gray();
+        if(normalizeExposure)compensate(im,entries[0].templateImage);
         auto result=new PlaneIdentity[entries.length];
         PlaneResult camera;
         if(bridgeGaps){
@@ -706,7 +726,9 @@ final class PlaneIdentities {
                 if(good)e.motion=next;
             }
             if(e.last.visible){
-                auto step=trials[i].updateAdaptive(im,2,8,gpu);
+                PlaneResult step;
+                if(!fastMotion || !localSupport || e.age%4==0)
+                    step=trials[i].updateAdaptive(im,2,8,gpu);
                 if(step.valid && step.inliers>=5){
                     r.similarity=score(e,im,step.corners);
                     if(r.similarity>=0.72){
@@ -723,6 +745,13 @@ final class PlaneIdentities {
                     }
                     if(!ok && rescueMotion && r.state!=PlaneState.visible)
                         ok=rescue(e,im,local,quality);
+                    if(!ok && fastMotion && !step.valid && e.age%4!=0){
+                        step=trials[i].updateAdaptive(im,2,8,gpu);
+                        if(step.valid && step.inliers>=5 && score(e,im,step.corners)>=0.72){
+                            proposals[i]=step.corners;
+                            r.similarity=score(e,im,step.corners);r.state=PlaneState.visible;
+                        }
+                    }
                     if(ok){
                         proposals[i]=local;
                         if(r.state==PlaneState.visible){
@@ -737,6 +766,15 @@ final class PlaneIdentities {
             }else{
                 auto nearby=e.motion;
                 double evidence=bridgeGaps?centerMatch(e,im,nearby):-1;
+                if(fastMotion && bridgeGaps && evidence<0.64){
+                    double peak=evidence;
+                    foreach(y;-4..5)foreach(x;-4..5){
+                        auto q=shift(e.motion,x,y);
+                        double v=centerMatch(e,im,q);
+                        if(v>peak && v>=0.77){nearby=q;peak=v;}
+                    }
+                    evidence=peak;
+                }
                 if(bridgeGaps && evidence>=0.64){
                     proposals[i]=nearby;
                     r.similarity=evidence;
@@ -744,6 +782,9 @@ final class PlaneIdentities {
                         ?PlaneState.recovered:PlaneState.tentative;
                     result[i]=r;
                     continue;
+                }
+                if(fastMotion && e.last.state==PlaneState.hidden && e.age%3!=0){
+                    result[i]=r;continue;
                 }
                 r.similarity=search(e,im,proposals[i],gpu);
                 if(allowProjective && r.similarity<0.98){
@@ -788,8 +829,8 @@ final class PlaneIdentities {
                 if(e.age==0)e.uncertainStart=r.similarity<0.82;
                 if(e.uncertainStart && e.age<8 && r.state==PlaneState.visible)
                     r.state=PlaneState.tentative;
-                e.age++;
             }
+            e.age++;
         }
         return result;
     }
@@ -1009,6 +1050,23 @@ unittest {
     ids.rejectLookalikes=true;
     ids.add(0,a,[PlanePoint(8,8),PlanePoint(72,8),PlanePoint(72,72),PlanePoint(8,72)]);
     assert(ids.update(a)[0].visible);
+    assert(!ids.update(b)[0].visible);
+    assert(ids.update(a)[0].visible);
+}
+
+unittest {
+    auto a=Image(88,88),b=Image(88,88);
+    uint seed=107;
+    foreach(i,ref p;a.pixels){
+        seed=seed*1664525+1013904223;
+        p=cast(ubyte)(seed>>25);
+        b.pixels[i]=cast(ubyte)(p+48);
+    }
+    auto ids=new PlaneIdentities;
+    ids.localSupport=ids.fastMotion=ids.rejectLookalikes=ids.normalizeExposure=true;
+    ids.add(0,a,[PlanePoint(8,8),PlanePoint(72,8),PlanePoint(72,72),PlanePoint(8,72)]);
+    assert(ids.update(b)[0].visible);
+    foreach(y;36..45)foreach(x;36..45)b.pixels[y*88+x]+=48;
     assert(!ids.update(b)[0].visible);
     assert(ids.update(a)[0].visible);
 }

@@ -1330,3 +1330,48 @@ unittest {
     assert(interpolateMask(a,new ubyte[5],5,1,0.5)==new ubyte[5]);
     assertThrown(interpolateMask(a,b,4,1,0.5));
 }
+
+/// Decide before inference from successive RGB8 frames. Select the first
+/// frame externally. Always call for the final frame with last=true.
+struct MaskCadence {
+    double budget=55;
+    uint maxGap=4;
+    private double accumulated=0;
+    private uint gap;
+    bool select(const(ubyte)[] prev,const(ubyte)[] curr,int w,int h,bool last=false){
+        import std.algorithm : sort;
+        import std.math : abs;
+        enforce(w>0 && h>0 && w<=int.max/3/h && prev.length==3*w*h &&
+                curr.length==prev.length && budget>0 && isFinite(budget) && maxGap);
+        double[] changes;
+        foreach(by;0..(h+31)/32)foreach(bx;0..(w+31)/32){
+            int sum=0,count=0;
+            for(int y=by*32;y<min(h,by*32+32);y+=4)
+                for(int x=bx*32;x<min(w,bx*32+32);x+=4){
+                    int i=3*(y*w+x)+1;
+                    sum+=abs(int(curr[i])-prev[i]);count++;
+                }
+            changes~=double(sum)/count;
+        }
+        sort(changes);
+        double background=changes[$/2];
+        double peak=changes[$-1-changes.length/48];
+        accumulated+=max(peak-background,background*0.5);
+        gap++;
+        if(last || gap>=maxGap || accumulated>=budget){
+            gap=0;accumulated=0;
+            return true;
+        }
+        return false;
+    }
+}
+
+unittest {
+    MaskCadence cadence;
+    auto a=new ubyte[3*33*35],b=a.dup;
+    b[]=255;
+    foreach(i;0..3)assert(!cadence.select(a,a,33,35));
+    assert(cadence.select(a,a,33,35));
+    assert(cadence.select(a,b,33,35));
+    assert(cadence.select(b,b,33,35,true));
+}
