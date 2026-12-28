@@ -138,3 +138,10 @@ assert(restored == doc);
 - sequence の jointDepth(current, history, rawWarp, filtered, width, speed, cap) は正規化深度で、位置合わせ済みの処理履歴と前回の生深度を使う。誤対応は呼び出し側で除外する。平坦部は小差の履歴を混ぜ、動体境界では生深度差が 0.02 を超えると履歴を棄却し、それ以外では現在値からの補正を制限する。既定の上限は 0.004。
 - keying の reflectedLight(observed, transmitted, neutral) には上下左右の線形 RGB 観測値と透過予測値の平均を渡す。neutral で無彩色化できる。戻り値を透過成分に加え、表示範囲に制限する。反射以外の予測誤差も拾う近似。
 - memory の guidedWeight(distance, confidence, cap) は候補への変位に掛ける係数。信頼度 0.6 未満または距離ゼロなら 0、ほかは min(0.5, cap / distance)。cap は距離と同じ単位で指定する。
+
+## 復帰時と境界での選択処理
+
+- memory.KeyframeSchedule.dueOnReturn(speed, previous, current, requireMiss) は due の代わりに各フレームで一度呼ぶ。前後の可視フラグが false → true に変わると参照する。既定では過去の参照失敗が必要。独立に可視フラグが得られる場合は false を指定して全復帰に対応できる。参照後は updateSparse を呼ぶ。
+- sequence.guardedJointDepth は jointDepth の先頭6引数にフロー往復誤差(px)と生深度差の閾値(既定0.01)を続ける。幅0.08以上かつ速さ1px以上の境界で往復誤差0.5px超または深度差超過なら現在値を返す。その他の危険な対応は呼び出し側で除く。
+- keying.ridgeLight(obs, trans, gain) は線形RGBの左右、上下の順に観測と透過予測を渡す。対向2点とも最大チャンネル残差が0.35超ならその方向の明るさを補う。gain は0〜1で既定0.5。透過予測に加えてクランプする。
+- memory.candidateWeight(distance, score, center, local, globalScore, margin) は候補と予測中心の guidedScore 差が margin 以上で、近傍の意味類似度が広域最高値から0.1以内の場合だけ最大0.5pxの補正係数を返す。中心が無効なら NaN を渡す。棄却時は係数0で追跡位置を保持する。

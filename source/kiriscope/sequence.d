@@ -764,3 +764,17 @@ unittest {
     assert(jointDepth(.5f,.6f,.6f,.55f,.1f,3)==.5f);
     assert(jointDepth(.5f,.51f,.51f,.505f,.1f,3)<=.504f);
 }
+
+/// Reject unstable moving edges before smoothing. Depth is normalized, flow in pixels.
+float guardedJointDepth(float current,float history,float rawWarp,float filtered,
+                        float width,float speed,float roundTrip,float threshold=.01f){
+    import std.math : abs;
+    enforce(threshold>=0&&roundTrip>=0,"Invalid boundary parameters");
+    if(width>=.08f&&speed>=1&&(roundTrip>.5f||abs(current-rawWarp)>threshold))
+        return current;
+    return jointDepth(current,history,rawWarp,filtered,width,speed,.003f);
+}
+unittest {
+    assert(guardedJointDepth(.5f,.51f,.5f,.51f,.1f,2,.6f)==.5f);
+    assert(guardedJointDepth(.5f,.51f,.515f,.51f,.1f,2,0)==.5f);
+}

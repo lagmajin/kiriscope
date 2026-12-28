@@ -445,3 +445,26 @@ unittest {
     assert(reflectedLight(a,b)==[.25f,0f,0f]);
     assert(reflectedLight(a,b,true)==[0f,0f,0f]);
 }
+
+/// Opposite pairs must be ordered left/right, up/down. Preserve thin bright ridges.
+KeyRGB ridgeLight(const(KeyRGB)[] obs,const(KeyRGB)[] trans,float gain=.5f){
+    enforce(gain>=0&&gain<=1,"Invalid highlight gain");
+    import std.algorithm : min,max;
+    auto base=reflectedLight(obs,trans);
+    float[4] peaks=0;
+    foreach(i;0..4)foreach(c;0..3)peaks[i]=max(peaks[i],obs[i][c]-trans[i][c]);
+    int a=min(peaks[0],peaks[1])>min(peaks[2],peaks[3])?0:2;
+    if(min(peaks[a],peaks[a+1])>.35f)foreach(c;0..3){
+        float pair=(obs[a][c]-trans[a][c]+obs[a+1][c]-trans[a+1][c])*.5f;
+        base[c]+=gain*max(0f,clamp(pair,0f,1f)-base[c]);
+    }
+    return base;
+}
+unittest {
+    KeyRGB[4] o,t;
+    foreach(i;0..4){o[i]=[0,0,0];t[i]=[0,0,0];}
+    o[0]=[1,1,1];
+    assert(ridgeLight(o,t)[0]==.25f);
+    o[1]=o[0];
+    assert(ridgeLight(o,t)[0]==.75f);
+}

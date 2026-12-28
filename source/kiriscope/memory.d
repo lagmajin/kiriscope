@@ -255,6 +255,11 @@ struct KeyframeSchedule {
         update(visible,error);
         if(!visible)interval=min(maxWait,2+max(0,misses-patience));
     }
+    /// Call once per frame with independent visibility flags, even when due.
+    bool dueOnReturn(float speed,bool previous,bool current,bool requireMiss=true){
+        bool scheduled=due(speed);
+        return scheduled||(!previous&&current&&(!requireMiss||misses>0));
+    }
     bool due(float speed){
         ++elapsed;
         return elapsed>=interval||(speed>=5&&elapsed>=3);
@@ -298,4 +303,26 @@ double guidedWeight(double distance,double confidence,double cap=1){
 unittest {
     assert(guidedWeight(8,.7)==.125);
     assert(guidedWeight(0,.9)==0&&guidedWeight(5,.4)==0);
+}
+
+unittest {
+    KeyframeSchedule s;
+    assert(!s.dueOnReturn(0,false,true));
+    s.update(false,0);
+    assert(s.dueOnReturn(0,false,true));
+    s.update(true,0);
+    assert(!s.dueOnReturn(0,true,true));
+}
+
+/// Require an improvement over the tracker patch and nearby semantic support.
+double candidateWeight(double distance,double score,double center,double local,
+                       double globalScore,double margin=.05){
+    enforce(margin>=0,"Invalid candidate margin");
+    if(!(score>=center+margin&&tokenSupport(local,globalScore)))return 0;
+    return guidedWeight(distance,score,.5);
+}
+unittest {
+    assert(candidateWeight(2,.8,.7,.8,.85)==.25);
+    assert(candidateWeight(2,.8,.79,.8,.85)==0);
+    assert(candidateWeight(2,.8,.7,.5,.85)==0);
 }
