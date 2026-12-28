@@ -86,6 +86,25 @@ ctx.reset();
 
 `curve` はCPUとCUDAで使える輝度の変換表です。入力0〜255に対応する256バイトを渡します。連続する表を合成し、途中で分岐やexecuteがなければ上のエフェクトはCUDAで1回のディスパッチになります。
 
+## RGB・RGBA動画のCUDA処理
+
+`kiriscope.compute` の `Context.video` はRGB8またはRGBA8を扱います。入力は行間に余白のない左上始まりのバイト列です。連番では同じパイプラインを使い続けると、作業領域と前回の出力がGPUに残ります。
+
+~~~d
+import kiriscope.compute;
+
+void process(Context ctx, uint width, uint height, ubyte[][] frames) {
+    auto video = ctx.video(width, height, 4);
+    auto curve = ColorCurve.identity();
+    foreach (i, ref value; curve.map[0]) value = cast(ubyte)(255-i);
+    foreach (i, pixels; frames) {
+        video.upload(pixels).curve(curve).blur(1.5).temporal(64, i==0).download(pixels);
+    }
+}
+~~~
+
+`ColorCurve.map` の順は赤、緑、青、αです。`blur(sigma, true)` はストレートRGBAを一時的に乗算済みにして透明部の色混入を抑えます。既定は成分別です。`temporal` の第1引数は前回出力の重みを256分率で指定し、第2引数をtrueにすると履歴をリセットします。時間平滑化は任意です。[使い方と制限](docs/gpu-design.md#rgbとrgbaの動画処理)・[OpenCVとの比較](benchmarks/README.md#rgbrgbaのgpu常駐処理)
+
 ## GPUでの実行（実験的）
 
 Vulkan Compute（GLSL / HLSL）、DirectX 12（HLSL）、オプションのCUDAに対応する共通APIです。[ビルド手順と検証状況](docs/gpu-design.md)を参照してください。

@@ -45,3 +45,32 @@ PowerShell 7.3以降のx64 Native Tools環境でnvcc、ldc2、libpng16を用意�
 ~~~
 
 入力は tap-0.gray から tap-28.gray までの256×256濃淡8ビット連続フレーム（FFmpeg scale=256:256、gray、rawvideo）。tracks.csv はヘッダなし、動画ID、点ID、フレーム番号、x、y、可視フラグ（0または1）の順。IDは0始まり、各フレーム内で点ID順に全点を格納する。時刻0の指定点だけを使う。データは同梱していない。
+
+## RGB・RGBAのGPU常駐処理
+
+Windows x64、Core i7-13700KF、RTX 4070 Ti、CUDA 13.2、LDC 1.43。今回はOpenCV 4.12.0のCPU版を既定の24スレッド設定で実行。追跡用の1スレッド比較とは条件が異なる。GPUは共有状態で測定外にも高負荷を観測。OpenCVのCUDA版とは未比較。
+
+[実写の橋の動画](https://github.com/lagmajin/ArtifactStudio/blob/bece3e84a2c76f772ae9e0461b8c5fd85188b35f/tests/ArtifactCore/fixtures/walkway-orbit-cc0.mp4)を360×640から1080×1920に拡大。連続60フレームをRGB8で使用し、RGBA8のαは (x + 7×フレーム番号) mod 256 で合成した。色空間変換なし。デコード、拡大、α生成、採点は計測外。5回の予熱後、各フレームでOpenCV、CUDAの順に計測。[1回目](video1.csv)と[2回目](video2.csv)の中央値をmsで示す。CSVに95百分位も収録。
+
+|入力・処理|OpenCV CPU|CUDA常駐区間|CUDA転送込み|平均絶対差 / 最大差|
+|---|---:|---:|---:|---:|
+|RGB カーブ|0.525 / 0.541|0.348 / 0.402|1.727 / 1.855|0 / 0|
+|RGB ぼかし|1.219 / 1.343|0.426 / 0.404|1.930 / 1.859|0.0621 / 1|
+|RGB 動画処理|3.723 / 3.742|0.521 / 0.483|2.151 / 2.188|0.1743 / 3|
+|RGBA カーブ|0.773 / 0.737|0.377 / 0.422|2.144 / 2.482|0 / 0|
+|RGBA ぼかし|2.085 / 2.113|0.395 / 0.383|2.455 / 2.453|0.0466 / 1|
+|RGBA 動画処理|4.931 / 4.942|0.597 / 0.547|2.636 / 2.628|0.1371 / 3|
+
+- カーブはRGB別の加算、反転、コントラスト調整。αは恒等変換。OpenCVは事前合成した表をcv::LUTに渡す。CUDAは毎フレームのD側での表の合成も計測する。
+- ぼかしはσ=1.5、11×11、端を複製。OpenCVのGaussianBlurと同じく各成分を独立に処理。CUDAは横の中間値をfloat4で保持し、縦の結果を8ビットに丸める。ストレートαの色にじみ抑制モードは別途合成画像でテストし、速度比較から除外。
+- 動画処理はカーブ、ぼかし、現在75%と前回出力25%の時間平滑化。先頭では履歴をクリアする。OpenCVはaddWeightedと履歴コピー、CUDAは横にカーブ、縦に時間平滑化を融合。毎フレームのアップロード1回、ディスパッチ2回、ダウンロード1回と、予熱後の追加デバイス確保ゼロを検査。時間平滑化は動き補償を含まず、残像が生じ得る。
+- 常駐区間はアップロード後から同期完了までのホスト経過時間。転送込みはCPUの入出力バッファ間の時間。誤差は0〜255の全成分で集計。RGBA動画のαだけでは平均0.02565、最大1。演算の精度や中間の丸めの違いを含む。2回とも同じ集計値。
+- 単独処理ではホスト転送によりCPUが速かった。連続処理の転送込みではRGBで約1.7倍、RGBAで約1.87倍の速度になった。この測定から別のGPUやネイティブ高解像度素材の性能は判断できない。
+
+再現には上記のWindows環境とFFmpeg、clang++、OpenCVが必要。以下はリポジトリ直下で実行する。
+
+~~~powershell
+curl.exe -fL https://raw.githubusercontent.com/lagmajin/ArtifactStudio/bece3e84a2c76f772ae9e0461b8c5fd85188b35f/tests/ArtifactCore/fixtures/walkway-orbit-cc0.mp4 -o orbit.mp4
+if ((Get-FileHash orbit.mp4).Hash -ne '3C4847755A0336F02DB3D142C2E1405058ADC039B7C1EE2232E8C2C79DA6CA6B') { throw 'Unexpected input' }
+./benchmarks/windows.ps1 -Video orbit.mp4 -Arch sm_89
+~~~

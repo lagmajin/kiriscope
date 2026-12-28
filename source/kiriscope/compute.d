@@ -153,6 +153,10 @@ final class Context {
         return results;
     }
 
+    private VideoRun videoRun;
+    VideoPipeline video(uint width, uint height, uint channels = 4) {
+        return new VideoPipeline(this,width,height,channels);
+    }
     private Run run;
     private bool closed;
     private void* device;
@@ -191,6 +195,10 @@ final class Context {
         if (backend == Backend.cuda) {
             version (Windows) ctx.curveRun = cast(CurveRun)GetProcAddress(ctx.handle, "kiriscope_curve_v1");
             else ctx.curveRun = cast(CurveRun)dlsym(ctx.handle, "kiriscope_curve_v1");
+        }
+        if (backend == Backend.cuda) {
+            version (Windows) ctx.videoRun = cast(VideoRun)GetProcAddress(ctx.handle, "kiriscope_video_v1");
+            else ctx.videoRun = cast(VideoRun)dlsym(ctx.handle, "kiriscope_video_v1");
         }
         if (!ctx.run) {
             ctx.close();
@@ -393,5 +401,139 @@ struct Pipeline {
             foreach (i,p; output) dst.pixels[i] = cast(ubyte)p;
         } else dst.pixels[] = node.cpu.pixels[];
         return dst;
+    }
+}
+
+/// Independent channel curves, indexed in R,G,B,A order. Start with identity().
+struct ColorCurve {
+    ubyte[256][4] map;
+    static ColorCurve identity() {
+        ColorCurve result;
+        foreach (ref channel; result.map)
+            foreach (i, ref v; channel) v = cast(ubyte)i;
+        return result;
+    }
+}
+
+private struct VideoJob {
+    int op, w, h, channels;
+    void* frame, scratch, history;
+    ubyte* host;
+    ColorCurve lut;
+    int mapped, radius, straight, blend;
+    float[33] weights;
+    char[512] error = 0;
+}
+private alias VideoRun = extern(C) int function(void*,VideoJob*);
+
+/// Single resident frame, reused until Context.reset or close.
+final class VideoPipeline {
+    private Context ctx;
+    private ulong generation;
+    private VideoJob job;
+    private bool loaded, pendingBlur;
+    private this(Context owner, uint w, uint h, uint channels) {
+        enforce(!owner.closed && owner.videoRun !is null, "CUDA video extension required");
+        enforce(w && h && h <= 65535*8 && w <= (1u<<25)/h && (channels==3 || channels==4),
+                "Expected packed RGB8 or RGBA8 up to 32M pixels");
+        ctx = owner;
+        generation = ctx.generation;
+        job.w = w;
+        job.h = h;
+        job.channels = channels;
+        job.frame = ctx.acquire(w,h);
+    }
+    private void checkFrame() {
+        enforce(!ctx.closed && generation == ctx.generation, "Expired video pipeline");
+    }
+    private void dispatch(int op) {
+        job.op = op;
+        auto code = ctx.videoRun(ctx.device,&job);
+        enforce(code == 0, job.error.ptr.fromStringz.idup);
+    }
+    private void checkSize(size_t n) {
+        checkFrame();
+        enforce(n == size_t(job.w)*job.h*job.channels, "Wrong frame byte count");
+    }
+    VideoPipeline upload(const(ubyte)[] data) {
+        checkSize(data.length);
+        job.host = cast(ubyte*)data.ptr;
+        scope(exit) job.host = null;
+        dispatch(0);
+        ctx.counters.uploads++;
+        loaded = true;
+        pendingBlur = false;
+        job.mapped = 0;
+        return this;
+    }
+    VideoPipeline curve(const ref ColorCurve next) {
+        checkFrame();
+        enforce(loaded, "Upload a frame first");
+        if (pendingBlur) execute();
+        if (!job.mapped) job.lut = next;
+        else foreach (k, ref channel; job.lut.map)
+            foreach (ref v; channel) v = next.map[k][v];
+        job.mapped = 1;
+        return this;
+    }
+    /// Separable Gaussian with replicated borders. Straight RGBA optionally
+    /// uses premultiplied samples and returns straight color.
+    VideoPipeline blur(double sigma = 1, bool straightAlpha = false) {
+        import std.math : exp, ceil;
+        checkFrame();
+        enforce(loaded && sigma > 0 && ceil(3*sigma) <= 32, "Invalid frame or sigma");
+        enforce(!straightAlpha || job.channels == 4, "Straight alpha requires RGBA");
+        if (pendingBlur) execute();
+        job.radius = cast(int)ceil(3*sigma);
+        job.straight = straightAlpha;
+        double sum = 1;
+        job.weights[0] = 1;
+        foreach (i; 1..job.radius+1) {
+            auto value = exp(-0.5*(i/sigma)^^2);
+            job.weights[i] = cast(float)value;
+            sum += 2*value;
+        }
+        foreach (ref v; job.weights[0..job.radius+1]) v = cast(float)(v/sum);
+        if (!job.scratch) job.scratch = ctx.acquire(job.w*4,job.h);
+        pendingBlur = true;
+        return this;
+    }
+    /// Blend with the previous output in byte space. Set cut on discontinuities.
+    VideoPipeline temporal(int historyWeight = 64, bool cut = false) {
+        checkFrame();
+        enforce(loaded && historyWeight >= 0 && historyWeight <= 256, "Invalid history blend");
+        if (!job.history) {
+            job.history = ctx.acquire(job.w,job.h);
+            cut = true;
+        }
+        job.blend = cut ? -1 : historyWeight;
+        dispatch(pendingBlur ? 5 : 4);
+        ctx.counters.dispatches += pendingBlur ? 2 : 1;
+        pendingBlur = false;
+        job.mapped = 0;
+        return this;
+    }
+    VideoPipeline execute() {
+        checkFrame();
+        enforce(loaded, "Upload a frame first");
+        if (pendingBlur) {
+            dispatch(3);
+            ctx.counters.dispatches += 2;
+            job.mapped = 0;
+            pendingBlur = false;
+        } else if (job.mapped) {
+            dispatch(2);
+            ctx.counters.dispatches++;
+            job.mapped = 0;
+        }
+        return this;
+    }
+    void download(ubyte[] data) {
+        checkSize(data.length);
+        execute();
+        job.host = data.ptr;
+        scope(exit) job.host = null;
+        dispatch(1);
+        ctx.counters.downloads++;
     }
 }

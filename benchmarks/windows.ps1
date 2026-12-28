@@ -1,5 +1,5 @@
 # Run in x64 Native Tools PowerShell from the repository root.
-param([string]$Data, [string]$Prefix='C:/vcpkg/installed/x64-windows',
+param([string]$Data, [string]$Video, [string]$Prefix='C:/vcpkg/installed/x64-windows',
       [string]$Arch='native')
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
@@ -14,6 +14,8 @@ function Build-KiriTest($program,$src,$extra=@()){
 Build-KiriTest test-track tests/tracking.d
 Build-KiriTest test-compute tests/compute.d
 Build-KiriTest effects benchmarks/effects.d
+Build-KiriTest test-video tests/video.d
+./build/test-video.exe build/kiri_cuda.dll
 ./build/test-track.exe build/kiri_cuda.dll
 ./build/test-compute.exe cuda build/kiri_cuda.dll
 ./build/test-compute.exe cpu
@@ -23,4 +25,12 @@ if($Data){
     if($LASTEXITCODE){throw 'OpenCV reference build failed'}
     Build-KiriTest compare benchmarks/tracking.d @('build/reference.lib')
     ./build/compare.exe "$Data/" build/kiri_cuda.dll
+}
+if($Video){
+    ffmpeg -v error -y -i $Video -vf scale=1080:1920 -frames:v 60 -pix_fmt rgb24 -f rawvideo build/portrait.rgb
+    if($LASTEXITCODE){throw 'Video decode failed'}
+    clang++ -std=c++17 -O3 -shared -D_DLL -D_MT -Xclang --dependent-lib=msvcrt "-I$Prefix/include/opencv4" benchmarks/video.cpp "$Prefix/lib/opencv_core4.lib" "$Prefix/lib/opencv_imgproc4.lib" -o build/video_ref.dll
+    if($LASTEXITCODE){throw 'Video reference build failed'}
+    Build-KiriTest compare-video benchmarks/video.d @('build/video_ref.lib')
+    ./build/compare-video.exe build/portrait.rgb build/kiri_cuda.dll
 }

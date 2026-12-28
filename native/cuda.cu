@@ -67,3 +67,4 @@ EXPORT int kiriscope_curve_v1(void *state, Request *r, const Curve *curve) {
   std::snprintf(r->error,512,"%s",cudaGetErrorString(e));
   return 1;
 }
+#include "video.cuh"
