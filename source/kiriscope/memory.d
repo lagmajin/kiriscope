@@ -173,3 +173,28 @@ unittest {
     assert(pairedScore(m,a,a)==1);
     assert(pairedScore(m,a,null)==-1);
 }
+
+/// Return a local correction only if the original patch clearly favors it.
+int[2] anchorCorrection(const(ubyte)[] gray,int width,int height,int x,int y,
+                        const(float)[] anchor,double threshold=.8){
+    enforce(threshold>=0&&threshold<=1,"Invalid anchor threshold");
+    int[2] shift;
+    if(!anchor.length)return shift;
+    double score(int u,int v){
+        auto f=patchFeature(gray,width,height,u,v);
+        return f.length?descriptorCosine(anchor,f):-1.;
+    }
+    double best=max(threshold,score(x,y)+.08);
+    foreach(dy;-2..3)foreach(dx;-2..3){
+        double s=score(x+dx,y+dy)-.015*(dx*dx+dy*dy);
+        if(s>best){best=s;shift=[dx,dy];}
+    }
+    return shift;
+}
+unittest {
+    ubyte[225] g;
+    g[7*15+7]=255;
+    auto a=patchFeature(g,15,15,7,7);
+    assert(anchorCorrection(g,15,15,6,7,a)==[1,0]);
+    assert(anchorCorrection(g,15,15,7,7,a)==[0,0]);
+}

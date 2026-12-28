@@ -355,3 +355,26 @@ unittest {
     assert(uncertainOpacity(p,b,[.002f,0,0])==0);
     assert(uncertainOpacity(p,b,[0,0,0])==plateOpacity(p,b));
 }
+
+/// Regularized color projection with a soft prior and rejection of inconsistent colors.
+float restoreAlpha(float prior,KeyRGB observed,KeyRGB background,KeyRGB foreground){
+    import std.math : abs;
+    enforce(prior>=0&&prior<=1,"Invalid opacity");
+    float dot=0,energy=0;
+    foreach(c;0..3){
+        float d=foreground[c]-background[c];
+        dot+=(observed[c]-background[c])*d;
+        energy+=d*d;
+    }
+    if(energy<.02f)return prior;
+    float fit=clamp(dot/energy,0f,1f),residual=0;
+    foreach(c;0..3)residual=max(residual,abs(observed[c]-background[c]-fit*(foreground[c]-background[c])));
+    float trust=clamp(1-residual/.05f,0f,1f)*energy/(energy+.03f);
+    return prior+trust*clamp(fit-prior,-.25f,.25f);
+}
+unittest {
+    KeyRGB b=[0,0,0],f=[1,1,1];
+    assert(restoreAlpha(.4f,[.5f,.5f,.5f],b,f)>.49f);
+    assert(restoreAlpha(.4f,[0,1,0],b,f)==.4f);
+    assert(restoreAlpha(.4f,b,b,b)==.4f);
+}

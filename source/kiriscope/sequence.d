@@ -690,3 +690,39 @@ unittest {
     m.adjustPrior(x,[false,true]);
     assert(m.predict(x[0])<.5&&m.predict(x[1])>.5);
 }
+
+/// Increase history only for small residuals after a reliable warp.
+float quietDepth(float current,float history,float filtered,float width,bool includeEdges=false){
+    import std.math : abs;
+    if((width>=.08f&&!includeEdges)||abs(current-history)>=.012f)return filtered;
+    return filtered+.5f*(history-filtered);
+}
+unittest {
+    assert(quietDepth(.5f,.51f,.506f,0)>.506f);
+    assert(quietDepth(.5f,.51f,.506f,.2f)==.506f);
+    assert(quietDepth(.5f,.6f,.5f,0)==.5f);
+}
+
+/// Select a score cutoff by F-beta on labeled calibration samples only.
+double returnCutoff(const(double)[] scores,const(bool)[] labels,double beta=.5){
+    enforce(scores.length&&scores.length==labels.length&&beta>0&&beta<=1,"Invalid calibration");
+    int positives;
+    foreach(i,s;scores){
+        enforce(s>=-1&&s<=1,"Invalid score");
+        positives+=labels[i];
+    }
+    double best=0,cutoff=double.infinity;
+    foreach(c;50..101){
+        double threshold=c*.01;
+        int n,hits;
+        foreach(i,s;scores)if(s>=threshold){++n;hits+=labels[i];}
+        if(!hits)continue;
+        double value=(1+beta*beta)*hits/(beta*beta*positives+n);
+        if(value>=best){best=value;cutoff=threshold;}
+    }
+    return cutoff;
+}
+unittest {
+    assert(returnCutoff([.9,.6,.7],[true,false,false])==.9);
+    assert(returnCutoff([.8],[false])>1);
+}
