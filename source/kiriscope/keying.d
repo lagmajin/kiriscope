@@ -429,3 +429,19 @@ unittest {
     auto r=fitRefraction(a,b,10,1,1,1);
     assert(r.dx==1&&r.dy==0&&r.transmission==.5f);
 }
+
+/// Predict a non-negative reflected RGB component from four neighboring residuals.
+KeyRGB reflectedLight(const(KeyRGB)[] observed,const(KeyRGB)[] transmitted,bool neutral=false){
+    enforce(observed.length==4&&transmitted.length==4,"Expected four adjacent samples");
+    KeyRGB light=[0,0,0];
+    foreach(i;0..4)foreach(c;0..3)light[c]+=.25f*(observed[i][c]-transmitted[i][c]);
+    if(neutral)light[]=(light[0]+light[1]+light[2])/3;
+    foreach(ref v;light)v=clamp(v,0f,1f);
+    return light;
+}
+unittest {
+    KeyRGB[4] a,b;
+    foreach(i;0..4){a[i]=[.75f,.25f,.5f];b[i]=[.5f,.5f,.5f];}
+    assert(reflectedLight(a,b)==[.25f,0f,0f]);
+    assert(reflectedLight(a,b,true)==[0f,0f,0f]);
+}

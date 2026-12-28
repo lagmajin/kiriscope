@@ -750,3 +750,17 @@ unittest {
     assert(suppressTrail(.5f,.51f,.6f)==.5f);
     assert(suppressTrail(.5f,.51f,.51f)<.504f);
 }
+
+/// Smooth stable regions, cap moving-edge history and reject inconsistent warps.
+float jointDepth(float current,float history,float rawWarp,float filtered,
+                 float width,float speed,float cap=.004f){
+    import std.math : abs;
+    if(width<.08f)return quietDepth(current,history,filtered,width);
+    if(speed<1)return filtered;
+    if(abs(rawWarp-current)>.02f)return current;
+    return suppressTrail(current,quietDepth(current,history,filtered,width,true),rawWarp,cap);
+}
+unittest {
+    assert(jointDepth(.5f,.6f,.6f,.55f,.1f,3)==.5f);
+    assert(jointDepth(.5f,.51f,.51f,.505f,.1f,3)<=.504f);
+}

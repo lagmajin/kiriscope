@@ -131,3 +131,10 @@ assert(restored == doc);
 - suppressTrail は現在深度、時間平滑化後の深度、位置合わせ済みの前回未補正深度を受け取る。未補正同士の差が0.02を超えれば現在値を返す。その他は補正量を limit 以内にする。境界抽出と位置合わせの信頼性確認は呼び出し側で行う。
 - fitRefraction は同じ寸法の線形RGBの観測と背景、幅、8×8領域の左上、探索半径を取る。領域の周囲に半径分の余白を確保する。市松状の半数の画素を使い、観測座標に加算する整数変位とRGB共通の透過係数を返す。背景が既知の簡易モデルで、反射や色分散は含まない。
 - tokenSupport は局所特徴と全画面最良の類似度の差が指定幅以内かを返す。guidedScore は候補の意味特徴とパッチのコサイン類似度、予測位置からの画素距離で採点する。併用効果は素材に依存するため、無条件の置き換えには使わない。
+
+## 参照削減と復元の実験用 API
+
+- memory の KeyframeSchedule.updateSparse(visible, error, maxWait, patience) は due(speed) と組み合わせる。不可視が patience 回を超えると再確認間隔を 2 から 1 ずつ maxWait まで延ばす。可視に戻ると失敗数をリセットする。
+- sequence の jointDepth(current, history, rawWarp, filtered, width, speed, cap) は正規化深度で、位置合わせ済みの処理履歴と前回の生深度を使う。誤対応は呼び出し側で除外する。平坦部は小差の履歴を混ぜ、動体境界では生深度差が 0.02 を超えると履歴を棄却し、それ以外では現在値からの補正を制限する。既定の上限は 0.004。
+- keying の reflectedLight(observed, transmitted, neutral) には上下左右の線形 RGB 観測値と透過予測値の平均を渡す。neutral で無彩色化できる。戻り値を透過成分に加え、表示範囲に制限する。反射以外の予測誤差も拾う近似。
+- memory の guidedWeight(distance, confidence, cap) は候補への変位に掛ける係数。信頼度 0.6 未満または距離ゼロなら 0、ほかは min(0.5, cap / distance)。cap は距離と同じ単位で指定する。

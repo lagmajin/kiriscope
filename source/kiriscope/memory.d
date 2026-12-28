@@ -249,13 +249,19 @@ unittest {
 
 /// Point-local schedule. Report visibility and prediction error only on requested frames.
 struct KeyframeSchedule {
-    private int elapsed,interval=10;
+    private int elapsed,interval=10,misses;
+    void updateSparse(bool visible,double error,int maxWait=6,int patience=1){
+        enforce(maxWait>=2&&maxWait<=60&&patience>=1&&patience<=60,"Invalid retry interval");
+        update(visible,error);
+        if(!visible)interval=min(maxWait,2+max(0,misses-patience));
+    }
     bool due(float speed){
         ++elapsed;
         return elapsed>=interval||(speed>=5&&elapsed>=3);
     }
     void update(bool visible,double error){
         elapsed=0;
+        misses=visible?0:min(60,misses+1);
         interval=!visible?2:error>4?3:error>1.5?6:15;
     }
 }
@@ -264,6 +270,8 @@ unittest {
     foreach(i;0..9)assert(!s.due(0));
     assert(s.due(0));s.update(false,0);
     assert(!s.due(0)&&s.due(0));
+    s.updateSparse(false,0);
+    assert(!s.due(0)&&!s.due(0)&&s.due(0));
 }
 
 /// Retain CoTracker locations supported by nearby semantic tokens.
@@ -278,4 +286,16 @@ double guidedScore(double semantic,double patch,double distance){
 unittest {
     assert(tokenSupport(.83,.9)&&!tokenSupport(.6,.9));
     assert(guidedScore(.8,.8,2)>guidedScore(.8,.8,10));
+}
+
+
+
+/// Limit motion toward a local semantic match to a distance in pixels.
+double guidedWeight(double distance,double confidence,double cap=1){
+    enforce(cap>=0&&distance>=0,"Invalid correction limit");
+    return distance==0||confidence<.6?0:min(.5,cap/distance);
+}
+unittest {
+    assert(guidedWeight(8,.7)==.125);
+    assert(guidedWeight(0,.9)==0&&guidedWeight(5,.4)==0);
 }
