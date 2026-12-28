@@ -171,7 +171,7 @@ PlaneResult[] trackPlanes(const Image previous,const Image current,PlanePoint[4]
     auto a=previous.gray(),b=current.gray();
     auto points=detect(a,restrictToQuad?corners[]:null,gpu);
     if(points.length<4)return null;
-    auto flow=gpu is null ? opticalFlow(a,b,points,5,3,1.5) : gpu.planeFlow(a,b,points);
+    auto flow=gpu is null ? opticalFlow(a,b,points,5,3,1.5) : gpu.pyramidFlow(a,b,points);
     double scale=max(a.width,a.height);
     Pair[] pairs;
     foreach(i,r;flow)if(r.found){
@@ -300,13 +300,99 @@ struct PlaneIdentity {
     bool visible() const {return state==PlaneState.visible || state==PlaneState.recovered;}
 }
 
-/// Per-plane appearance keys. Translation search is only used for recovery.
+/// Per-plane appearance keys. Use geometric matching when translation alone is inconclusive.
 final class PlaneIdentities {
     private alias Quad=PlanePoint[4];
+    bool allowProjective=true;
+    private struct Feature {
+        Point center;
+        float[49] values;
+    }
+    private static bool describe(const Image im,Point center,double c,double s,out Feature result){
+        double sum=0,sq=0;
+        result.center=center;
+        foreach(i;0..49){
+            double x=(i%7-3)*2.0,y=(i/7-3)*2.0;
+            auto p=PlanePoint(cast(float)(center.x+c*x-s*y),cast(float)(center.y+s*x+c*y));
+            auto v=pixel(im,p);
+            if(v<0)return false;
+            result.values[i]=cast(float)v;
+            sum+=v;sq+=v*v;
+        }
+        double norm=sq-sum*sum/49;
+        if(norm<49*9)return false;
+        double inv=1/sqrt(norm);
+        foreach(ref v;result.values)v=cast(float)((v-sum/49)*inv);
+        return true;
+    }
+    private static double projectiveSearch(ref Entry e,const Image im,ref Quad proposal){
+        import std.math : cos,sin,PI;
+        Feature[] target;
+        foreach(p;detect(im,null,null)){
+            Feature t;
+            if(describe(im,p,1,0,t))target~=t;
+        }
+        if(target.length<8 || e.features.length<8)return -1;
+        auto best=new float[e.features.length],runner=best.dup;
+        best[]=-1;runner[]=-1;
+        auto match=new int[best.length];
+        match[]=-1;
+        foreach(angle;[-24,-12,0,12,24])foreach(size;[0.82,1.0,1.2]){
+            double c=cos(angle*PI/180)/size,s= -sin(angle*PI/180)/size;
+            foreach(i,p;e.features){
+                Feature f;
+                if(!describe(e.templateImage,p,c,s,f))continue;
+                foreach(j,ref t;target){
+                    float d=0;
+                    foreach(k;0..49)d+=f.values[k]*t.values[k];
+                    if(d>best[i]){
+                        if(match[i]!=j)runner[i]=best[i];
+                        best[i]=d;match[i]=cast(int)j;
+                    }else if(match[i]!=j&&d>runner[i])runner[i]=d;
+                }
+            }
+        }
+        double scale=max(im.width,im.height);
+        Pair[] pairs;
+        foreach(i,p;e.features){
+            if(best[i]<0.78 || best[i]-runner[i]<0.025)continue;
+            bool duplicate=false;
+            foreach(j,v;match)if(v==match[i] && (best[j]>best[i] || (best[j]==best[i]&&j<i)))duplicate=true;
+            if(duplicate)continue;
+            auto q=target[match[i]].center;
+            pairs~=Pair(Point(p.x/scale,p.y/scale),Point(q.x/scale,q.y/scale));
+        }
+        if(pairs.length<8)return -1;
+        auto r=robust(pairs,scale,2.5,e.initial);
+        if(!r.valid || r.inliers<8 || r.confidence<0.35)return -1;
+        // Rectify into keyframe coordinates before subpixel refinement.
+        auto aligned=Image(im.width,im.height);
+        foreach(y;0..im.height)foreach(x;0..im.width){
+            auto q=project(r.matrix,Point(x,y));
+            double v=pixel(im,PlanePoint(cast(float)q.x,cast(float)q.y));
+            aligned.pixels[y*im.width+x]=v<0?0:cast(ubyte)(v+0.5);
+        }
+        auto fine=trackPlaneNative(e.templateImage,aligned,e.initial,1.5,true);
+        Quad q=r.corners;
+        if(fine.valid && fine.inliers>=8)foreach(i,p;fine.corners){
+            auto v=project(r.matrix,Point(p.x,p.y));
+            q[i]=PlanePoint(cast(float)v.x,cast(float)v.y);
+        }
+        foreach(i,p;q){
+            auto a=e.initial[i],b=e.initial[(i+1)%4],t=q[(i+1)%4];
+            double old=(a.x-b.x)^^2+(a.y-b.y)^^2,now=(p.x-t.x)^^2+(p.y-t.y)^^2;
+            if(!(now>=old*0.36 && now<=old*2.56))return -1;
+        }
+        auto quality=score(e,im,q);
+        if(quality>=0.84)proposal=q;
+        return quality;
+    }
     private struct Entry {
         PlaneIdentity last;
         PlaneAnchor anchor;
         Quad initial,pending;
+        Image templateImage;
+        Point[] features;
         double[64] pattern;
         double energy=0;
     }
@@ -381,6 +467,9 @@ final class PlaneIdentities {
         Entry e;
         e.last=PlaneIdentity(id,quad,PlaneState.visible,1);
         e.initial=quad;
+        e.templateImage=im;
+        e.features=detect(im,quad[],null);
+        if(e.features.length>96)e.features=e.features[0..96];
         e.anchor=PlaneAnchor(im,quad);
         double mean=0;
         foreach(i;0..64){
@@ -411,6 +500,14 @@ final class PlaneIdentities {
                 }
             }else{
                 r.similarity=search(e,im,proposals[i]);
+                if(allowProjective && r.similarity<0.98){
+                    Quad alternative;
+                    double geometric=projectiveSearch(e,im,alternative);
+                    if(geometric>=0.84 && geometric>r.similarity){
+                        proposals[i]=alternative;
+                        r.similarity=geometric;
+                    }
+                }
                 if(r.similarity>=0.84){
                     r.state=e.last.state==PlaneState.tentative && distance(e.pending,proposals[i])<=12
                         ?PlaneState.recovered:PlaneState.tentative;

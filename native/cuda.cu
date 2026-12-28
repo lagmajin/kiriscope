@@ -13,12 +13,15 @@ struct Filter {
 #include "../shaders/studio.inc"
 #include "../shaders/resident.inc"
 #include "../shaders/lk.inc"
+#include "../shaders/pyramid.inc"
 #undef STUDIO_DST
 #undef TO_UINT
 #undef TO_FLOAT
 };
 __global__ void studioKernel(Filter f,uint *dst){
-  if(f.sobel==8)f.lkGroup(blockIdx.x,threadIdx.x,dst);
+  if(f.sobel==14)f.propagateFlow(blockIdx.x*256+threadIdx.x,dst);
+  else if(f.sobel>=9 && f.sobel<=12)f.buildScale(blockIdx.x*256+threadIdx.x,dst);
+  else if(f.sobel==8||f.sobel==13)f.lkGroup(blockIdx.x,threadIdx.x,dst);
   else if(f.sobel==7)f.residentPixel(blockIdx.x*256+threadIdx.x,dst);
   else f.studioPixel(blockIdx.x*256+threadIdx.x,dst);
 }

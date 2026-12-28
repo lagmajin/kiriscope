@@ -361,7 +361,13 @@ final class Context {
         import std.algorithm : clamp;
         enforce(base.length && base.length%4==0 && base.length==top.length &&
                 top.length==dst.length && dst.length/4<=65535*256 && isFinite(opacity));
-        enforce(mode==StudioBlend.normal||mode==StudioBlend.multiply||mode==StudioBlend.screen);
+        if(mode!=StudioBlend.normal && mode!=StudioBlend.multiply && mode!=StudioBlend.screen){
+            auto layer=new ResidentGrade(this,cast(uint)(base.length/4));
+            scope(exit)releasePair(layer.bg,layer.fg);
+            layer.configure(mode,clamp(opacity,0f,1f),&white);
+            layer.base(base);layer.foreground(top);layer.apply();layer.download(dst);
+            return;
+        }
         auto data=studioBuffer(8+2*dst.length);
         data[0]=cast(uint)(dst.length/4);
         auto params=cast(float[])data[1..7];
@@ -371,6 +377,22 @@ final class Context {
         memcpy(data.ptr+8,base.ptr,base.length*4);
         memcpy(data.ptr+8+base.length,top.ptr,top.length*4);
         studioDispatch(data,dst,6);
+    }
+
+    private void releasePair(void* a,void* b){
+        foreach(ref slot;pool)if(slot.ptr==a||slot.ptr==b)slot.busy=false;
+    }
+    /// Independent image pair. For sequences, reuse ResidentLK directly.
+    FlowResult[] pyramidFlow(const Image a,const Image b,const(Point)[] points){
+        enforce(a.width==b.width && a.height==b.height && a.channels==1 && b.channels==1);
+        if(!points.length)return null;
+        auto stream=new ResidentLK(this,a.width,a.height,points);
+        scope(exit)releasePair(stream.packed,stream.work);
+        stream.start(a.pixels);
+        stream.advance(b.pixels,false);
+        auto result=new FlowResult[points.length];
+        stream.download(result);
+        return result;
     }
 
     private void submitPatches(uint[] packed,int[4][] rows,Op op){
@@ -750,7 +772,7 @@ final class ResidentGrade {
     void configure(StudioBlend mode,float opacity,StudioWhite* white=null,
                    StudioCurve curve=StudioCurve.init,StudioWheels* wheels=null){
         check();
-        enforce(mode==StudioBlend.normal||mode==StudioBlend.multiply||mode==StudioBlend.screen);
+        enforce(cast(uint)mode<=cast(uint)StudioBlend.silhouetteLuma);
         enforce(opacity>=0 && opacity<=1 && curve.points.length<=20);
         curve.validate();
         uint[64] next;
@@ -769,12 +791,24 @@ final class ResidentGrade {
             p[24+2*i]=cast(float)q.x;p[25+2*i]=cast(float)q.y;
             enforce(isFinite(p[24+2*i]) && isFinite(p[25+2*i]) && (!i||p[24+2*i]>p[22+2*i]));
         }
+        // Alpha-only operations do not consume foreground RGB.
+        if(mode==StudioBlend.stencilAlpha || mode==StudioBlend.silhouetteAlpha){
+            next[8]=0;next[9]=0;
+        }
+        if(white && *white==StudioWhite.init)next[9]&=~1u;
+        if(wheels && *wheels==StudioWheels.init)next[9]&=~2u;
+        if(configured && config==next)return;
         if(hasTop){
             ctx.call(Request(Op.upload,64,1,0,0,null,fg,next.ptr));
             ctx.counters.uploads++;
         }
         config=next;
         configured=true;
+    }
+    void compose(StudioBlend mode,float opacity,StudioWhite* white=null,
+                 StudioCurve curve=StudioCurve.init,StudioWheels* wheels=null){
+        configure(mode,opacity,white,curve,wheels);
+        apply();
     }
     void apply(){
         check();enforce(hasBase && hasTop && configured);
@@ -785,5 +819,95 @@ final class ResidentGrade {
         check();enforce(hasBase && rgba.length==words-64);
         ctx.call(Request(Op.download,words-64,1,0,0,bg,null,cast(uint*)rgba.ptr));
         ctx.counters.downloads++;
+    }
+}
+
+/// A rolling pair of 8-bit pyramids and sparse LK positions.
+/// Context.reset invalidates the stream. Failed points keep their last position.
+final class ResidentLK {
+    private Context ctx;
+    private ulong generation;
+    private void* packed;
+    private void* work;
+    private uint words,count,width,height;
+    private uint[] host;
+    private bool ready;
+    private bool paired;
+
+    this(Context owner,uint w,uint h,const(Point)[] initial,bool twoPerGroup=false){
+        import std.algorithm : max;
+        enforce(owner !is null && !owner.closed && owner.run !is null);
+        enforce(w>=14 && h>=14 && cast(ulong)w*h<=1u<<26 && initial.length && initial.length<=65535);
+        ctx=owner;generation=ctx.generation;width=w;height=h;paired=twoPerGroup;
+        count=cast(uint)initial.length;
+        host=new uint[20+max(2*count,(w*h+3)/4)];
+        host[0]=count;
+        words=20+2*count;
+        foreach(i;0..4){
+            if(w<14||h<14)break;
+            host[1]++;
+            int k=4+i*4;
+            host[k]=w;host[k+1]=h;
+            host[k+2]=words;words+=(w*h+3)/4;
+            host[k+3]=words;words+=(w*h+3)/4;
+            w=(w+1)/2;h=(h+1)/2;
+        }
+        words=max(words,count*4);
+        packed=ctx.acquire(words,1);
+        work=ctx.acquire(words,1);
+        resetPoints(initial);
+    }
+    private void check(){
+        enforce(!ctx.closed && ctx.generation==generation,"Expired LK stream");
+    }
+    void resetPoints(const(Point)[] points){
+        check();enforce(points.length==count);
+        auto xy=cast(float[])host[20..20+2*count];
+        foreach(i,p;points){
+            enforce(p.x>=0 && p.x<width && p.y>=0 && p.y<height);
+            xy[2*i]=cast(float)p.x;xy[2*i+1]=cast(float)p.y;
+        }
+        ctx.call(Request(Op.upload,20+2*count,1,0,0,null,packed,host.ptr));
+        ctx.counters.uploads++;
+        ready=false;
+    }
+    private void dispatch(uint op,uint groups,bool reverse){
+        ctx.call(Request(Op.studio,words,1,op,groups,reverse?work:packed,reverse?packed:work));
+        ctx.counters.dispatches++;
+    }
+    private void build(const(ubyte)[] frame,uint slot){
+        import core.stdc.string : memcpy;
+        enforce(frame.length==width*height);
+        host[3]=slot;
+        memcpy(host.ptr+20,frame.ptr,frame.length);
+        ctx.call(Request(Op.upload,20+(width*height+3)/4,1,0,0,null,work,host.ptr));
+        ctx.counters.uploads++;
+        foreach(i;0..host[1]){
+            auto k=4+4*i;
+            dispatch(9+i,(host[k]*host[k+1]+1023)/1024,true);
+        }
+    }
+    private bool initialized;
+    void start(const(ubyte)[] first){
+        check();build(first,0);ready=false;initialized=true;
+    }
+    void advance(const(ubyte)[] next,bool propagate=true){
+        import std.algorithm : swap;
+        check();enforce(initialized);
+        build(next,1);
+        dispatch(paired?13:8,paired?(count+1)/2:count,false);
+        if(propagate)dispatch(14,(count+255)/256,true);
+        foreach(i;0..host[1])swap(host[6+4*i],host[7+4*i]);
+        ready=true;
+    }
+    void download(FlowResult[] result){
+        check();enforce(ready && result.length==count);
+        auto data=new float[4*count];
+        ctx.call(Request(Op.download,count*4,1,0,0,work,null,cast(uint*)data.ptr));
+        ctx.counters.downloads++;
+        foreach(i,ref r;result){
+            size_t k=i*4;
+            r=FlowResult(Point(data[k],data[k+1]),data[k+2],data[k+3]==1 && data[k+2]<=1.5f);
+        }
     }
 }

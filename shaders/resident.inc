@@ -1,3 +1,4 @@
+#include "blend.inc"
 // 64 words of parameters followed by the float RGBA foreground.
 // Destination retains the composited background between dispatches.
 FN float curveSample(float value){
@@ -39,8 +40,28 @@ FN void residentPixel(uint pos, STUDIO_DST){
             if(contrast!=1)f=(f-0.5f)*contrast+0.5f;
             f=studioUnit(f+TO_FLOAT(src[21]));
         }
-        float b=TO_FLOAT(dst[k+c]);
-        float m=src[7]==3?b*f:(src[7]==4?1-(1-b)*(1-f):f);
+        rgb[c]=f;
+    }
+    uint mode=src[7];
+    if(mode>=30){
+        float factor=s;
+        if(mode==31||mode==33)factor=studioUnit(s*(0.2126f*rgb[0]+0.7152f*rgb[1]+0.0722f*rgb[2]));
+        if(mode>=32)factor=1-factor;
+        dst[k+3]=TO_UINT(studioUnit(a*factor));
+        return;
+    }
+    BlendHSL combined;
+    combined.hue=0;combined.sat=0;combined.light=0;
+    if(mode>=24 && mode<=27){
+        combined=blendHsl(TO_FLOAT(dst[k]),TO_FLOAT(dst[k+1]),TO_FLOAT(dst[k+2]));
+        BlendHSL upper=blendHsl(rgb[0],rgb[1],rgb[2]);
+        if(mode==24||mode==26)combined.hue=upper.hue;
+        if(mode==25||mode==26)combined.sat=upper.sat;
+        if(mode==27)combined.light=upper.light;
+    }
+    for(uint c=0;c<3;c++){
+        float b=TO_FLOAT(dst[k+c]),f=rgb[c];
+        float m=mode>=24 && mode<=27?blendRgb(combined,c):blendChannel(mode,b,f);
         float p=b*a*(1-s)+(studioUnit(m)*a+f*(1-a))*s;
         dst[k+c]=TO_UINT(alpha<=1e-6f?0.0f:studioUnit(p/alpha));
     }
