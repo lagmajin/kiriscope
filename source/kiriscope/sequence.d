@@ -491,3 +491,26 @@ unittest {
     assert(boundaryDepth(.5f,.51f,.5f)>adaptiveDepth(.5f,.51f,.5f));
     assert(boundaryDepth(.5f,.65f,.5f)==.5f);
 }
+
+/// Limit history near depth discontinuities to sub-threshold residuals.
+float resetDepth(float current,float history,float localRange) pure nothrow @safe @nogc {
+    import std.math : abs;
+    if(localRange>=.08f&&abs(current-history)>=.01f)return current;
+    return boundaryDepth(current,history,localRange);
+}
+unittest {
+    assert(resetDepth(.5f,.52f,.1f)==.5f);
+    assert(resetDepth(.5f,.505f,.1f)>.5f);
+}
+
+/// Adjust local evidence by the change in appearance similarity since initialization.
+double relativeReid(double local,double recent,double initial,double gain=.25){
+    import std.algorithm : clamp;
+    enforce(local>=-1&&local<=1&&recent>=-1&&recent<=1&&initial>=-1&&initial<=1&&gain>=0&&gain<=1,"Invalid score");
+    return clamp(local+gain*(recent-initial),-1.,1.);
+}
+unittest {
+    assert(relativeReid(.8,.5,.5)==.8);
+    assert(relativeReid(.9,1,0)==1);
+    assert(relativeReid(.8,.4,.6)<.8);
+}

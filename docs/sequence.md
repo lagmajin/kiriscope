@@ -69,3 +69,10 @@ assert(restored == doc);
 - boundaryDepth(current, history, localRange) は差が0.025未満なら履歴を70%混ぜる。その他は adaptiveDepth と同じ。残像を避けたい場合は従来方式を使う。
 - plateOpacity(pixel, background) は既知の背景と値域内の前景で説明可能な最小αを返す。同じ合成空間の0〜1 RGBを渡す。背景が正確に位置合わせされた場合に限り max(推定α, 下限) で補正する。量子化や露光差にも注意。
 - pairedScore(memory, first, second) は2枚の特徴を同じ保存特徴と比較し、低い方のコサイン類似度を保存特徴間で最大化する。記憶や入力が空なら−1。両特徴と登録特徴の次元を揃える。追加判定は任意で、未来フレームが必要。
+
+## 時間安定化と位置ずれ
+
+- stableKey(alpha, previous, rgb, prior) は現在のα、前回の処理済みα、現在と前回の正規化RGBを同じ位置で比較する。α差が0.16、または色の成分差が0.06を超えたら現在値を返す。それ以外の履歴重みは0.65。先頭やカットでは履歴を使わない。
+- resetDepth(current, history, localRange) は幅0.08以上の深度境界で差が0.01以上なら履歴を切り、他は boundaryDepth に従う。位置合わせと信頼度判定は呼び出し側で行う。
+- robustOpacity(pixel, plates) は候補背景ごとのα下限の最小値。正しい背景を含む範囲だけを渡す。1画素のずれなら3×3を例に、max(推定α, 下限−0.02) とする。0.02は実験値。
+- relativeReid(local, recent, initial, gain) は基準スコアに gain×(直近の類似度−初期の類似度) を加え、±1に収める。既定の係数は0.25。採用判断としきい値の校正は呼び出し側で行う。

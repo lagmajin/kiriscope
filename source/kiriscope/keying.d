@@ -83,3 +83,29 @@ unittest {
     assert(plateOpacity([.5f,.5f,0],[0,1,0])==.5f);
     assert(plateOpacity([1,0,1],[0,1,0])==1);
 }
+
+/// Suppress small fluctuations and reset on a color or matte transition.
+float stableKey(float alpha,float previous,KeyRGB rgb,KeyRGB prior){
+    import std.math : abs;
+    if(abs(alpha-previous)>.16f)return alpha;
+    foreach(c;0..3)if(abs(rgb[c]-prior[c])>.06f)return alpha;
+    return .35f*alpha+.65f*previous;
+}
+unittest {
+    KeyRGB p=[0,1,0];
+    assert(stableKey(1,0,p,p)==1);
+    assert(stableKey(.1f,0,p,p)<.1f);
+}
+
+/// Conservative bound when one of several candidate background pixels is correct.
+float robustOpacity(KeyRGB pixel,const(KeyRGB)[] plates){
+    enforce(plates.length>0,"Missing background");
+    float bound=1;
+    foreach(b;plates)bound=min(bound,plateOpacity(pixel,b));
+    return bound;
+}
+unittest {
+    KeyRGB[] plates=[[0f,0f,0f],[1f,1f,1f]];
+    assert(robustOpacity([1,1,1],plates)==0);
+    assert(robustOpacity([.5f,.5f,.5f],plates)==.5f);
+}
