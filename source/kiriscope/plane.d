@@ -8,12 +8,22 @@ import std.math : abs,isFinite,sqrt;
 import std.exception : enforce;
 
 private struct Corner {int x,y;double score;}
-private Point[] detect(const Image gray){
+import kiriscope.compute : Context;
+private bool insideQuad(int x,int y,const(PlanePoint)[] region){
+    bool inside=false;
+    foreach(i,p;region){
+        auto q=region[(i+1)%4];
+        if((p.y>y)!=(q.y>y) && x<(q.x-p.x)*(y-p.y)/(q.y-p.y)+p.x)inside=!inside;
+    }
+    return inside;
+}
+private Point[] detect(const Image gray,const(PlanePoint)[] region,Context gpu){
     auto p=gray.pixels;
     int w=gray.width,h=gray.height;
-    auto score=new double[p.length];
+    auto score=new float[p.length];
     double peak=0;
-    foreach(y;2..h-2)foreach(x;2..w-2){
+    if(gpu !is null) gpu.planeScores(p,w,score);
+    else foreach(y;2..h-2)foreach(x;2..w-2){
         int xx=0,xy=0,yy=0;
         foreach(j;-1..2)foreach(i;-1..2){
             int k=(y+j)*w+x+i;
@@ -22,8 +32,11 @@ private Point[] detect(const Image gray){
         }
         double d=xx-yy;
         double s=xx+yy-sqrt(d*d+4.0*xy*xy);
-        score[y*w+x]=s;
-        peak=max(peak,s);
+        score[y*w+x]=cast(float)s;
+    }
+    foreach(y;2..h-2)foreach(x;2..w-2){
+        if(region.length && !insideQuad(x,y,region))score[y*w+x]=0;
+        peak=max(peak,score[y*w+x]);
     }
     Corner[] candidates;
     foreach(y;7..h-8)foreach(x;7..w-8){
@@ -140,17 +153,24 @@ private PlaneResult robust(const(Pair)[] pairs,double scale,double tolerance,Pla
     return result;
 }
 
-/// Native D, grayscale or RGB. Coordinates are in pixels.
+/// Whole-frame tracking by default. A ROI uses the ordered input quad.
 PlaneResult trackPlaneNative(const Image previous,const Image current,
-                             PlanePoint[4] corners,double tolerance=3){
+        PlanePoint[4] corners,double tolerance=3,bool restrictToQuad=false,Context gpu=null){
+    auto found=trackPlanes(previous,current,corners,1,tolerance,restrictToQuad,gpu);
+    return found.length?found[0]:PlaneResult.init;
+}
+
+/// Extract independent consensus sets in descending discovery order.
+/// All matrices project the same input corners. Order is not a persistent ID.
+PlaneResult[] trackPlanes(const Image previous,const Image current,PlanePoint[4] corners,
+        int limit=3,double tolerance=3,bool restrictToQuad=false,Context gpu=null){
     enforce(previous.width==current.width && previous.height==current.height &&
-            cast(ulong)previous.width*previous.height<=int.max);
-    if(previous.width<16||previous.height<16||!isFinite(tolerance)||tolerance<=0)
-        return PlaneResult.init;
-    foreach(p;corners)if(!isFinite(p.x)||!isFinite(p.y))return PlaneResult.init;
+            cast(ulong)previous.width*previous.height<=int.max && limit>0 && limit<=16);
+    if(previous.width<16||previous.height<16||!isFinite(tolerance)||tolerance<=0)return null;
+    foreach(p;corners)if(!isFinite(p.x)||!isFinite(p.y))return null;
     auto a=previous.gray(),b=current.gray();
-    auto points=detect(a);
-    if(points.length<4)return PlaneResult.init;
+    auto points=detect(a,restrictToQuad?corners[]:null,gpu);
+    if(points.length<4)return null;
     auto flow=opticalFlow(a,b,points,5,3,1.5);
     double scale=max(a.width,a.height);
     Pair[] pairs;
@@ -158,7 +178,47 @@ PlaneResult trackPlaneNative(const Image previous,const Image current,
         auto p=points[i],q=r.position;
         pairs~=Pair(Point(p.x/scale,p.y/scale),Point(q.x/scale,q.y/scale));
     }
-    return robust(pairs,scale,tolerance,corners);
+    PlaneResult[] result;
+    while(result.length<limit && pairs.length>=4){
+        auto r=robust(pairs,scale,tolerance,corners);
+        if(!r.valid || (result.length && r.inliers<8))break;
+        result~=r;
+        if(result.length==limit)break;
+        auto m=r.matrix;
+        m[2]/=scale;m[5]/=scale;m[6]*=scale;m[7]*=scale;
+        size_t n=0;
+        foreach(p;pairs)if(!agrees(m,p,(tolerance/scale)^^2))pairs[n++]=p;
+        if(n==pairs.length)break;
+        pairs=pairs[0..n];
+    }
+    return result;
+}
+
+/// Keep the original keyframe immutable. A failed update never advances the state.
+struct PlaneAnchor {
+    private Image key,previous;
+    private PlanePoint[4] origin,current;
+    private int age;
+    bool corrected;
+    this(const Image first,PlanePoint[4] region){
+        key=first.gray();previous=key;origin=current=region;
+    }
+    PlaneResult update(const Image next,int interval=8,double tolerance=2,double gate=8,Context gpu=null){
+        enforce(key.width && interval>0 && gate>=0 && isFinite(gate));
+        auto step=trackPlaneNative(previous,next,current,tolerance,true,gpu);
+        corrected=false;
+        if(++age>=interval || !step.valid){
+            auto refit=trackPlaneNative(key,next,origin,tolerance,true,gpu);
+            bool accept=refit.valid && refit.inliers>=8 && refit.confidence>=0.55;
+            if(accept)foreach(i,p;refit.corners){
+                auto q=step.valid?step.corners[i]:current[i];
+                if((p.x-q.x)^^2+(p.y-q.y)^^2>gate*gate)accept=false;
+            }
+            if(accept){step=refit;age=0;corrected=true;}
+        }
+        if(step.valid){previous=next.gray();current=step.corners;}
+        return step;
+    }
 }
 
 unittest {
@@ -173,4 +233,40 @@ unittest {
     }
     auto r=robust(pairs,64,0.1,corners);
     assert(r.valid && r.inliers==20 && abs(r.corners[0].x-1.92)<1e-4);
+}
+
+
+/// Match a region-specific projection to whole-frame hypotheses of the same quad.
+PlaneResult selectPlane(const(PlaneResult)[] models,PlaneResult region,double maxMeanDistance=double.infinity){
+    PlaneResult best;
+    if(!region.valid)return best;
+    double distance=double.infinity;
+    foreach(model;models){
+        if(!model.valid)continue;
+        double d=0;
+        foreach(i,p;model.corners){
+            auto q=region.corners[i];
+            double dx=p.x-q.x,dy=p.y-q.y;
+            d+=sqrt(dx*dx+dy*dy);
+        }
+        if(d<distance && d<=4*maxMeanDistance){best=model;distance=d;}
+    }
+    return best;
+}
+
+unittest {
+    PlanePoint[4] quad=[PlanePoint(8,8),PlanePoint(84,8),PlanePoint(84,84),PlanePoint(8,84)];
+    assert(insideQuad(42,35,quad) && !insideQuad(88,32,quad));
+    auto a=Image(96,96);
+    uint seed=7;
+    foreach(ref c;a.pixels){seed=1664525*seed+1013904223;c=cast(ubyte)(seed>>24);}
+    auto models=trackPlanes(a,a,quad);
+    assert(models.length==1 && models[0].valid);
+    auto r=trackPlaneNative(a,a,quad,2,true);
+    assert(selectPlane(models,r,0.01).valid);
+    assert(!selectPlane(models,PlaneResult.init).valid);
+    auto anchor=PlaneAnchor(a,quad);
+    auto blank=Image(96,96);
+    assert(!anchor.update(blank,1).valid);
+    assert(anchor.update(a,1).valid && anchor.corrected);
 }

@@ -7,7 +7,17 @@ struct Filter {
   __device__ int clamp(int v, int lo, int hi) { return min(hi, max(lo, v)); }
 #define FN __device__
 #include "../shaders/filter.inc"
+#define STUDIO_DST uint *dst
+#define TO_UINT __float_as_uint
+#define TO_FLOAT __uint_as_float
+#include "../shaders/studio.inc"
+#undef STUDIO_DST
+#undef TO_UINT
+#undef TO_FLOAT
 };
+__global__ void studioKernel(Filter f,uint *dst){
+  f.studioPixel(blockIdx.x*256+threadIdx.x,dst);
+}
 __global__ void apply(Filter f, uint *dst) {
   uint x = blockIdx.x * blockDim.x + threadIdx.x;
   uint y = blockIdx.y * blockDim.y + threadIdx.y;
@@ -38,7 +48,8 @@ struct Device {
   }
   void dispatch(Buffer &a, Buffer &b, Request &r) {
     Filter f{a.ptr, r.w, r.h, r.sobel, r.level};
-    apply<<<dim3((r.w + 15) / 16, (r.h + 15) / 16), dim3(16, 16), 0, stream>>>(
+    if(r.op==12) studioKernel<<<r.level,256,0,stream>>>(f,b.ptr);
+    else apply<<<dim3((r.w + 15) / 16, (r.h + 15) / 16), dim3(16, 16), 0, stream>>>(
         f, b.ptr);
     check(cudaGetLastError());
     check(cudaStreamSynchronize(stream));

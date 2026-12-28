@@ -469,3 +469,69 @@ unittest {
     studioComposite(src,red,dst,StudioBlend.hardMix,1);
     assert(dst==red);
 }
+
+/// Fuse the top layer's white balance with straight-alpha compositing.
+/// The effective opacity includes source alpha, as in studioComposite.
+void gradeComposite(const(float)[] base,const(float)[] top,float[] dst,
+                    StudioWhite white,StudioBlend mode,float opacity){
+    enforce(base.length==top.length && base.length==dst.length && base.length%4==0 && isFinite(opacity));
+    float s=unit(opacity);
+    static foreach(m;[StudioBlend.normal,StudioBlend.multiply,StudioBlend.screen]){
+        if(mode==m){
+            if(s==0){dst[]=base[];return;}
+            version(LDC) version(X86_64) {
+                import core.simd : float4;
+                import ldc.simd : loadUnaligned,storeUnaligned;
+                import ldc.gccbuiltins_x86 : lo=__builtin_ia32_minps,hi=__builtin_ia32_maxps;
+                float4 one=1,zero=0,gain=1,tint=1;
+                static foreach(j;0..3){
+                    gain.array[j]=white.gain[j];
+                    tint.array[j]=1+(j==1?white.tint:-white.tint)*0.5f;
+                }
+                foreach(i;0..dst.length/4){
+                    size_t k=i*4;
+                    float a=unit(base[k+3]),alpha=s+a*(1-s);
+                    auto b=loadUnaligned!float4(cast(const(float4)*)(base.ptr+k));
+                    auto f=loadUnaligned!float4(cast(const(float4)*)(top.ptr+k));
+                    f=lo(one,hi(zero,f*gain*tint*white.brightness));
+                    static if(m==StudioBlend.normal)auto mixValue=f;
+                    else static if(m==StudioBlend.multiply)auto mixValue=b*f;
+                    else auto mixValue=one-(one-b)*(one-f);
+                    auto value=b*a*(1-s)+(lo(one,hi(zero,mixValue))*a+f*(1-a))*s;
+                    float4 rgba=zero;
+                    if(alpha>1e-6f){
+                        rgba=lo(one,hi(zero,value/alpha));
+                        rgba.array[3]=alpha;
+                    }
+                    storeUnaligned!float4(rgba,dst.ptr+k);
+                }
+                return;
+            }
+            foreach(i;0..dst.length/4){
+                auto k=4*i;
+                float a=unit(base[k+3]),alpha=s+a*(1-s);
+                static foreach(j;0..3){{
+                    float b=base[k+j];
+                    float f=unit(top[k+j]*white.gain[j]*(1+(j==1?white.tint:-white.tint)*0.5f)*white.brightness);
+                    float value=b*a*(1-s)+(unit(channel!m(b,f))*a+f*(1-a))*s;
+                    dst[k+j]=alpha<=1e-6f?0:unit(value/alpha);
+                }}
+                dst[k+3]=alpha<=1e-6f?0:alpha;
+            }
+            return;
+        }
+    }
+    throw new Exception("Unsupported fused blend");
+}
+
+unittest {
+    auto w=StudioWhite([1.1f,0.9f,1.2f],0.12f,1.2f);
+    float[] base=[0.1f,0.2f,0.3f,0.4f],top=[1f,0.4f,0.9f,0.2f];
+    auto a=base.dup,b=base.dup,tmp=base.dup;
+    foreach(m;[StudioBlend.normal,StudioBlend.multiply,StudioBlend.screen]){
+        w.apply(top,tmp);
+        studioComposite(base,tmp,a,m,0.76f);
+        gradeComposite(base,top,b,w,m,0.76f);
+        assert(a==b);
+    }
+}

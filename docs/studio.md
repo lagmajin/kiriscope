@@ -100,3 +100,40 @@ if (r.valid) corners = r.corners;
 [plane.d](../source/kiriscope/plane.d) は同サイズの Image 2枚（グレーまたはRGB）から画像全体のコーナーを最大240点選ぶ。ピラミッドLKの往復誤差1.5px以下の点で、固定シードのRANSACと最小二乗法による再推定を行う。第4引数は射影誤差の許容値（px）。OpenCV アダプターは不要。動く前景と背景が別々の平面にあるときは異なる平面を選び得る。元の挙動が必要な場合は trackPlane と OpenCV アダプターを使う。
 
 [比較結果](https://github.com/lagmajin/ArtifactVisionLab/blob/main/experiments/results/tools/grade.md)
+
+## 領域指定・複数平面・基準フレーム補正
+
+```d
+auto roi = trackPlaneNative(prev, next, quad, 1.0, true);
+auto models = trackPlanes(prev, next, quad, 3, 1.0);
+auto chosen = selectPlane(models, roi, 4.0);
+
+auto anchor = PlaneAnchor(first, quad);
+foreach (frame; subsequent) {
+    auto step = anchor.update(frame, 8, 2.0, 8.0);
+    if (step.valid) quad = step.corners;
+}
+```
+
+- quad は外周順の4頂点。領域指定は特徴点の中心を内部に限定する。LKのパッチは境界外も参照し得る。単一の指定平面だけを追うなら roi をそのまま使える。
+- trackPlanes は推定した平面のインライアを除いて再推定する。上限1〜16、2枚目以降は8点以上必要。結果の順序は物体IDを表さない。selectPlane は同じ quad の投影同士で平均距離を比較する。例では4pxを超えた場合は無効。領域ごとに別のアンカーを保持する。
+- PlaneAnchor は初回画像を保存し、指定間隔または逐次追跡失敗時に初回からの変換を再推定する。8点以上、信頼度0.55以上、各頂点が予測位置から指定距離以内なら corrected が true になる。更新失敗時には最後の成功座標を保持する。matrix は補正時は初回、それ以外は直前成功時が基準。継続利用には corners を使う。長い遮蔽後の再識別は行わない。
+- x86-64 の LK は x・y の残差積を倍精度SIMDで加算し、参照窓の補間結果を中心差分で共有する。
+
+## ホワイトバランスと合成の融合、GPU
+
+```d
+import kiriscope.compute : Context, Backend;
+auto wb = StudioWhite.grayWorld(top);
+gradeComposite(base, top, dst, wb, StudioBlend.multiply, 0.73f);
+auto ctx = Context.open(Backend.vulkan, "build/kiri_vk.dll");
+scope(exit) ctx.close();
+ctx.gradeComposite(base, top, dst, wb, StudioBlend.multiply, 0.73f);
+auto plane = trackPlaneNative(prev, next, quad, 2.0, true, ctx);
+```
+
+通常・乗算・スクリーンに対応。ストレート float RGBA の上層に色補正とクランプを施して合成する。上層α込みの不透明度を渡す。LDC x86-64 は4成分の SIMD、それ以外はスカラー経路。自動ゲインの算出はCPUで別途行う。
+
+GPU は Backend.vulkan、Backend.directX12、Backend.cuda に対応。DLL は新しい演算番号12に対応した版に再ビルドする。[ビルド例](https://github.com/lagmajin/ArtifactVisionLab/blob/main/experiments/build_studio_gpu.ps1)。1回の上限は16,776,960画素で、デバイスのバッファ上限にも従う。同期転送を含む。追跡では特徴点のスコア計算をGPUに渡し、領域選別、LK、RANSAC と補正判定はCPUで行う。Context は呼び出しごとに同じ作業領域を再利用するので並行共有しない。
+
+[実写・既知変形・フルHD比較](https://github.com/lagmajin/ArtifactVisionLab/blob/main/experiments/results/tools/planes.md)

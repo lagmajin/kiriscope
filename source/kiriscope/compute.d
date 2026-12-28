@@ -1,5 +1,6 @@
 module kiriscope.compute;
 
+import kiriscope.studiofx : StudioWhite,StudioBlend;
 import kiriscope : Image, Point, Kalman2D, TemplateMatch, FlowResult;
 import std.math : isFinite, abs;
 import std.exception : enforce;
@@ -15,7 +16,7 @@ version (Windows) {
 }
 
 
-private enum Op : uint { create, destroy, allocate, free, upload, dispatch, download, parallax, sequenceMatch, streamMatch, writeSlot, fusedPatch }
+private enum Op : uint { create, destroy, allocate, free, upload, dispatch, download, parallax, sequenceMatch, streamMatch, writeSlot, fusedPatch, studio }
 private struct Request {
     Op op;
     uint w, h, sobel, level;
@@ -284,6 +285,50 @@ final class Context {
         void restart(){index=0;}
     }
     PatchStream patchStream(uint w,uint h,uint count){return new PatchStream(w,h,count);}
+    private void studioDispatch(uint[] data,float[] output,uint kind){
+        enforce(!closed && run !is null && data[0]<=65535*256 && output.length<=data.length);
+        uint words=cast(uint)data.length;
+        auto a=acquire(words,1);
+        scope(exit)foreach(ref slot;pool)if(slot.ptr==a)slot.busy=false;
+        auto b=acquire(words,1);
+        scope(exit)foreach(ref slot;pool)if(slot.ptr==b)slot.busy=false;
+        call(Request(Op.upload,words,1,0,0,null,a,data.ptr));
+        call(Request(Op.studio,words,1,kind,(data[0]+255)/256,a,b));
+        call(Request(Op.download,cast(uint)output.length,1,0,0,b,null,cast(uint*)output.ptr));
+        counters.uploads++;counters.dispatches++;counters.downloads++;
+    }
+    private uint[] studioInput;
+    private uint[] studioBuffer(size_t n){
+        if(studioInput.length<n)studioInput.length=n;
+        return studioInput[0..n];
+    }
+    void planeScores(const(ubyte)[] gray,int w,float[] scores){
+        import core.stdc.string : memcpy;
+        enforce(w>=5 && gray.length%w==0 && gray.length/w>=5 &&
+                gray.length<=65535*256 && scores.length==gray.length);
+        auto data=studioBuffer(gray.length);
+        data[0]=cast(uint)gray.length; data[1]=w;
+        memcpy(data.ptr+2,gray.ptr,gray.length);
+        studioDispatch(data,scores,5);
+    }
+    void gradeComposite(const(float)[] base,const(float)[] top,float[] dst,
+                        StudioWhite white,StudioBlend mode,float opacity){
+        import core.stdc.string : memcpy;
+        import std.algorithm : clamp;
+        enforce(base.length && base.length%4==0 && base.length==top.length &&
+                top.length==dst.length && dst.length/4<=65535*256 && isFinite(opacity));
+        enforce(mode==StudioBlend.normal||mode==StudioBlend.multiply||mode==StudioBlend.screen);
+        auto data=studioBuffer(8+2*dst.length);
+        data[0]=cast(uint)(dst.length/4);
+        auto params=cast(float[])data[1..7];
+        params[0..3]=white.gain[];
+        params[3]=white.tint;params[4]=white.brightness;params[5]=clamp(opacity,0f,1f);
+        data[7]=mode;
+        memcpy(data.ptr+8,base.ptr,base.length*4);
+        memcpy(data.ptr+8+base.length,top.ptr,top.length*4);
+        studioDispatch(data,dst,6);
+    }
+
     private void submitPatches(uint[] packed,int[4][] rows,Op op){
         uint words=cast(uint)packed.length;
         auto a=acquire(words,1);

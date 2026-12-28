@@ -188,21 +188,14 @@ private Image[] pyramid(const Image input, int levels, int radius) {
     return images;
 }
 
-private double sample(const Image a, double x, double y) {
-    size_t u = cast(size_t)x, v = cast(size_t)y;
-    auto p = a.pixels;
-    size_t i = v*a.width+u;
-    double fx = x-u, fy = y-v;
-    return (1-fy)*((1-fx)*p[i]+fx*p[i+1]) +
-           fy*((1-fx)*p[i+a.width]+fx*p[i+a.width+1]);
-}
-
+version(X86_64) version=KiriVectorLK;
+version(KiriVectorLK) import core.simd : double2;
 private struct Gradient {
     double x, y, value;
 }
 
 private bool follow(const Image[] src, const Image[] dst, Point start,
-                    int radius, Gradient[] patch, out Point end) {
+                    int radius, Gradient[] patch, double[] tile, out Point end) {
     Point delta;
     foreach_reverse (level; 0..src.length) {
         auto a = src[level], b = dst[level];
@@ -220,11 +213,25 @@ private bool follow(const Image[] src, const Image[] dst, Point start,
         }
         double xx = 0, xy = 0, yy = 0;
         size_t index;
+        int pitch=radius*2+3;
+        // The center and both centered differences share one interpolated tile.
+        auto pixelsA=a.pixels;
+        size_t strideA=a.width;
+        size_t ux=cast(size_t)p.x,uy=cast(size_t)p.y;
+        double sx=p.x-ux,sy=p.y-uy;
+        foreach(j;0..pitch){
+            size_t k=(uy-radius-1+j)*strideA+ux-radius-1;
+            foreach(i;0..pitch){
+                tile[j*pitch+i]=(1-sy)*((1-sx)*pixelsA[k]+sx*pixelsA[k+1])+
+                    sy*((1-sx)*pixelsA[k+strideA]+sx*pixelsA[k+strideA+1]);
+                k++;
+            }
+        }
         foreach (j; -radius .. radius+1) foreach (i; -radius .. radius+1) {
-            double x = p.x+i, y = p.y+j;
-            double gx = (sample(a,x+1,y)-sample(a,x-1,y))*0.5;
-            double gy = (sample(a,x,y+1)-sample(a,x,y-1))*0.5;
-            patch[index++] = Gradient(gx,gy,sample(a,x,y));
+            int t=(j+radius+1)*pitch+i+radius+1;
+            double gx=(tile[t+1]-tile[t-1])*0.5;
+            double gy=(tile[t+pitch]-tile[t-pitch])*0.5;
+            patch[index++]=Gradient(gx,gy,tile[t]);
             xx += gx*gx;
             xy += gx*gy;
             yy += gy*gy;
@@ -240,12 +247,30 @@ private bool follow(const Image[] src, const Image[] dst, Point start,
             if (!inside(q)) break;
             double bx = 0, by = 0;
             index = 0;
-            foreach (j; -radius .. radius+1) foreach (i; -radius .. radius+1) {
-                auto g = patch[index++];
-                double diff = g.value-sample(b,q.x+i,q.y+j);
-                bx += diff*g.x;
-                by += diff*g.y;
+            // Fractional weights are constant over the whole patch.
+            auto pixels=b.pixels;
+            size_t stride=b.width;
+            size_t x0=cast(size_t)q.x,y0=cast(size_t)q.y;
+            double fx=q.x-x0,fy=q.y-y0;
+            version(KiriVectorLK) double2 sums=0;
+            foreach (j; -radius .. radius+1) {
+                size_t k=(y0+j)*stride+x0-radius;
+                foreach(i;0..2*radius+1){
+                    auto g=patch[index++];
+                    double diff=g.value-((1-fy)*((1-fx)*pixels[k]+fx*pixels[k+1])+
+                                          fy*((1-fx)*pixels[k+stride]+fx*pixels[k+stride+1]));
+                    version(KiriVectorLK){
+                        double2 grad=void;
+                        grad.array[0]=g.x; grad.array[1]=g.y;
+                        sums+=grad*diff;
+                    }else{
+                        bx+=diff*g.x;
+                        by+=diff*g.y;
+                    }
+                    k++;
+                }
             }
+            version(KiriVectorLK){ bx=sums.array[0]; by=sums.array[1]; }
             double dx = (yy*bx-xy*by)/det, dy = (xx*by-xy*bx)/det;
             q.x += dx;
             q.y += dy;
@@ -273,12 +298,13 @@ FlowResult[] opticalFlow(const Image previous, const Image current,
     auto results = new FlowResult[points.length];
     if (!points.length) return results;
     auto a = pyramid(previous,levels,radius), b = pyramid(current,levels,radius);
+    auto tile=new double[(2*radius+3)^^2];
     auto patch = new Gradient[(2*radius+1)^^2];
     foreach (i,p; points) {
         Point q, back;
         results[i].position = p;
-        if (!p.valid || !follow(a,b,p,radius,patch,q) ||
-            !follow(b,a,q,radius,patch,back)) continue;
+        if (!p.valid || !follow(a,b,p,radius,patch,tile,q) ||
+            !follow(b,a,q,radius,patch,tile,back)) continue;
         double error = hypot(back.x-p.x,back.y-p.y);
         results[i].roundTripError = error;
         if (error <= maxError) results[i] = FlowResult(q,error,true);

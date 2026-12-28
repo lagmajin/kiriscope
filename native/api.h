@@ -57,6 +57,10 @@ template <class Device> int invoke(void **state, Request *r) noexcept {
       d->dispatch(*a, *b, *r);
       break;
 #endif
+    case 12:
+      if (r->sobel != 5 && r->sobel != 6) throw std::runtime_error("Invalid studio operation");
+      d->dispatch(*a,*b,*r);
+      break;
     case 5:
       if (r->sobel > 1) throw std::runtime_error("Invalid filter");
       d->dispatch(*a, *b, *r);
