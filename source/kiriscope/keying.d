@@ -796,3 +796,43 @@ bool recoverEdge(int center,int nearby,int combined,int minimum=4){
 unittest {
     assert(recoverEdge(1,2,4)&&!recoverEdge(1,2,3)&&!recoverEdge(0,4,9));
 }
+/// Fuse an aligned reflection only on the same refracted ray.
+GlassLayer stabilizeGlass(GlassLayer now,GlassLayer past,int dx,int dy){
+    import std.math : abs;
+    if(dx||dy)return now;
+    float diff=0;
+    foreach(c;0..3)diff+=abs(now.reflection[c]-past.reflection[c]);
+    if(!(diff<.06f&&abs(now.transmission-past.transmission)<.15f))return now;
+    float w=.6f*(1-diff/.06f);
+    now.transmission+=w*(past.transmission-now.transmission);
+    foreach(c;0..3)now.reflection[c]+=w*(past.reflection[c]-now.reflection[c]);
+    return now;
+}
+unittest{
+    auto a=GlassLayer(.5f,[0f,0f,0f]),b=GlassLayer(.6f,[0f,0f,0f]);
+    assert(stabilizeGlass(a,b,0,0).transmission>.5f);
+    assert(stabilizeGlass(a,b,1,0)==a);
+}
+/// Project observed RGB onto the local background-to-foreground segment.
+float strandOpacity(KeyRGB pixel,KeyRGB plate,KeyRGB foreground,float fallback,bool liftOnly=true){
+    import std.algorithm : clamp;
+    float dot=0,norm=0;
+    foreach(c;0..3){
+        float d=foreground[c]-plate[c];
+        dot+=(pixel[c]-plate[c])*d;
+        norm+=d*d;
+    }
+    if(norm<.03f)return fallback;
+    float a=clamp(dot/norm,0f,1f),err=0;
+    foreach(c;0..3){
+        float e=pixel[c]-plate[c]-a*(foreground[c]-plate[c]);
+        err+=e*e;
+    }
+    if(liftOnly&&a<fallback)return fallback;
+    return fallback+(a-fallback)*clamp(1-err/.006f,0f,1f);
+}
+unittest{
+    KeyRGB b=[0f,0f,0f],f=[1f,1f,1f],p=[.5f,.5f,.5f];
+    assert(strandOpacity(p,b,f,.8f)==.8f);
+    assert(strandOpacity(p,b,f,0)==.5f&&strandOpacity(p,b,b,.2f)==.2f);
+}

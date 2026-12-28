@@ -201,3 +201,11 @@ assert(restored == doc);
 - sequence.fitCamera(prev, cur, w) はグレー画像で中心回りの回転、倍率、平行移動を粗密探索する。CameraSimilarity.sample は現在座標から前回の参照座標を返す。angle はラジアン。範囲外を除き、カットやフェードで履歴を破棄する。FadeState.update は平均と標準偏差の連続変化、DissolveState.update は前後の画素差の一致を検出する。ショット間で状態を初期化する。
 - keying.recoverEdge は中心のスケール票、周辺の支持行数、スケール別の支持行数合計を入力する。glassHistory には現フレームでそれぞれ再推定した新旧の屈折候補と検証誤差を渡す。被写体が変わるときは旧候補を捨てる。
 - memory.MaskContinuity.accept はマスク面積が移動平均の5%を下回った後に2枚連続の復帰を要求する任意の表示判定。モデルの記憶には戻さない。小さくなった対象や一瞬の再出現を保留する場合がある。
+
+## Streaming and video refinement experiments
+
+* memory.streamChunks returns half-open windows. Submit the full window to the online predictor, decode and publish only [emitFrom,end). Keep the preceding half-window for the next step. Model state may still grow with sequence length.
+* sequence.refinePerspective refines a fitCamera seed on grayscale frames using clipped bilinear residuals. The centered projective map samples the previous image from the current coordinates. Reject samples outside the image. A single plane cannot explain parallax or independent foreground motion.
+* keying.stabilizeGlass blends aligned linear RGB layers when refraction offsets agree and reflection and transmission differences are small. Pass offset differences in pixels. Align history before calling.
+* memory.maskOwner resolves planar signed positive logits to one-based IDs per pixel. Retain raw masks for uncertain overlaps. This does not guarantee identity through occlusions.
+* keying.strandOpacity projects RGB onto a local foreground and known plate segment. Default liftOnly preserves the input lower bound. Poor color separation falls back to the existing estimate. Excess opacity cannot be removed in this mode.

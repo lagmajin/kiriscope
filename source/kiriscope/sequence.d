@@ -1030,3 +1030,48 @@ unittest {
     assert(!d.update([20,30],[30,20]));
     assert(d.update([30,20],[40,10]));
 }
+struct ProjectiveCamera {
+    double[8] p=[1.,0,0,0,1,0,0,0];
+    double[2] sample(double x,double y,int w,int h) const {
+        double u=x-w*.5,v=y-h*.5,d=1+p[6]*u+p[7]*v;
+        return [w*.5+(p[0]*u+p[1]*v+p[2])/d,h*.5+(p[3]*u+p[4]*v+p[5])/d];
+    }
+}
+ProjectiveCamera refinePerspective(const(ubyte)[] prev,const(ubyte)[] cur,int w,CameraSimilarity seed){
+    import std.math : sin,cos,abs;
+    enforce(w>=64&&prev.length==cur.length&&cur.length<int.max&&cur.length%w==0&&cur.length/w>=64);
+    int h=cast(int)cur.length/w;
+    double a=seed.scale*cos(seed.angle),b=seed.scale*sin(seed.angle);
+    auto best=ProjectiveCamera([a,-b,seed.dx,b,a,seed.dy,0.,0.]);
+    double cost(ProjectiveCamera m){
+        double sum=0;
+        for(int y=12;y<h-12;y+=9)for(int x=12;x<w-12;x+=9){
+            auto q=m.sample(x,y,w,h);
+            if(!(q[0]>=0&&q[1]>=0&&q[0]<w-1&&q[1]<h-1)){sum+=40;continue;}
+            int i=cast(int)(q[0])+w*cast(int)(q[1]);
+            double u=q[0]-cast(int)(q[0]),v=q[1]-cast(int)(q[1]);
+            auto z=(1-v)*((1-u)*prev[i]+u*prev[i+1])+v*((1-u)*prev[i+w]+u*prev[i+w+1]);
+            sum+=min(40.,abs(cur[y*w+x]-z));
+        }
+        return sum;
+    }
+    double score=cost(best),s=max(w,h);
+    foreach(step;[4.,2.,1.,.5,.25,.125])foreach(pass;0..3)foreach(j;0..8){
+        auto center=best;
+        foreach(sign;[-1,1]){
+            auto m=center;
+            m.p[j]+=sign*step*(j>=6?8/(s*s):j%3==2?1.:2./s);
+            if(abs(m.p[6])*w+abs(m.p[7])*h>1)continue;
+            double e=cost(m);
+            if(e<score){score=e;best=m;}
+        }
+    }
+    return best;
+}
+unittest{
+    ProjectiveCamera m;
+    m.p[6]=.001;
+    assert(m.sample(160,60,120,120)[0]<151);
+    ubyte[4096] a;
+    assert(refinePerspective(a,a,64,CameraSimilarity.init).p==ProjectiveCamera.init.p);
+}

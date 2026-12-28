@@ -687,3 +687,38 @@ unittest {
     assert(jobs[1].submitAfter== -1&&jobs[2].submitAfter==0&&jobs[2].slot==0);
     assert(decodeQueue(3,false)[2].submitAfter==1);
 }
+
+/// Each step keeps the previous half-window and emits only previously unpublished frames.
+struct StreamChunk {int start,end,emitFrom;}
+StreamChunk[] streamChunks(int frames,int window=16){
+    enforce(frames>0&&window>=2&&window%2==0,"Invalid stream window");
+    StreamChunk[] result;
+    int sent;
+    while(sent<frames){
+        int start=max(0,sent-window/2);
+        int end=cast(int)min(long(start)+window,frames);
+        result~=StreamChunk(start,end,sent);
+        sent=end;
+    }
+    return result;
+}
+unittest {
+    auto s=streamChunks(25);
+    assert(s.length==3&&s[2]==StreamChunk(16,25,24));
+    assert(streamChunks(7)[0].end==7);
+}
+/// Positive mask logits, ties go to the earlier object. Zero is background.
+size_t maskOwner(const(byte)[] planes,size_t pixels,size_t i){
+    import std.exception : enforce;
+    enforce(i<pixels&&planes.length%pixels==0);
+    size_t owner;
+    byte best=0;
+    for(size_t j=i;j<planes.length;j+=pixels)if(planes[j]>best){
+        best=planes[j];owner=j/pixels+1;
+    }
+    return owner;
+}
+unittest{
+    byte[] scores=[0,4,1,-2,4,7];
+    assert(maskOwner(scores,3,0)==0&&maskOwner(scores,3,1)==1&&maskOwner(scores,3,2)==2);
+}
