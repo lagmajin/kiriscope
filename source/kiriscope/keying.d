@@ -1713,3 +1713,107 @@ unittest{
     table.observe(.5f,0,.5f,.5f);
     assert(table.confidence(.5f,0,.5f)>table.prior());
 }
+
+/// Smooth RGB CNN evidence with a clipped square mean, plus an optional
+/// center prior for framed objects. The penalty is in logit units.
+float[] glassContext(const(float)[] logits,int w,int radius,float penalty,double outerRadiusSquared=double.infinity,float fallbackOffset=0){
+    enforce(w>0&&logits.length>0&&logits.length%w==0&&logits.length<int.max&&radius>=0&&radius<=w&&penalty>=0);
+    int h=cast(int)(logits.length/w);
+    auto sums=new double[(size_t(w)+1)*(h+1)];
+    sums[]=0;
+    size_t stride=size_t(w)+1;
+    foreach(y;0..h){
+        double row=0;
+        foreach(x;0..w){
+            row+=logits[y*w+x];
+            sums[(y+1)*stride+x+1]=sums[y*stride+x+1]+row;
+        }
+    }
+    auto result=new float[logits.length];
+    foreach(y;0..h)foreach(x;0..w){
+        auto l=max(0,x-radius),r=min(long(w),long(x)+radius+1);
+        auto t=max(0,y-radius)*stride,b=min(long(h),long(y)+radius+1)*stride;
+        double mean=(sums[b+r]-sums[b+l]-sums[t+r]+sums[t+l])/((r-l)*((b-t)/stride));
+        double u=(2.*x+1)/w-1,v=(2.*y+1)/h-1;
+        result[y*w+x]=u*u+v*v>outerRadiusSquared?logits[y*w+x]-fallbackOffset:
+            cast(float)(mean-penalty*(u*u+v*v));
+    }
+    return result;
+}
+unittest{
+    assert(glassContext([1f,2f,3f],3,1,0)==[1.5f,2f,2.5f]);
+    assert(glassContext([1f],1,0,1)==[1f]);
+}
+
+/// Per-clip change of absolute boundary error. A negative sum favors the shift.
+struct StrandAudit {
+    double[60] difference=0;
+    long[60] count;
+    void observe(const ref JointStrand model,float alpha,float delta,float raw,float target){
+        import std.math : abs;
+        if(alpha<=.05f||alpha>=.95f||target*255<=12||target*255>=243)return;
+        int i=JointStrand.bucket(alpha,delta,raw);
+        difference[i]+=abs(model.apply(alpha,delta,raw)-target)-abs(alpha-target);
+        count[i]++;
+    }
+}
+JointStrand guardedStrand(JointStrand model,const(StrandAudit)[] clips,int required,long minimum){
+    enforce(required>0&&required<=clips.length&&minimum>0);
+    foreach(i;0..60){
+        int votes;
+        foreach(ref c;clips)votes+=c.count[i]>=minimum&&c.difference[i]<0;
+        if(votes<required)model.shifts[i]=0;
+    }
+    return model;
+}
+unittest{
+    JointStrand m;
+    int i=JointStrand.bucket(.5f,0,.5f);
+    m.shifts[i]=1;
+    StrandAudit a,b;
+    a.observe(m,.5f,0,.5f,.6f);
+    b.observe(m,.5f,0,.5f,.4f);
+    assert(guardedStrand(m,[a,b],2,1).shifts[i]==0);
+    assert(guardedStrand(m,[a,b],1,1).shifts[i]==1);
+}
+
+/// Causal correction only after two mutually consistent estimates. Never
+/// extrapolate, cross the previous estimate or follow large alpha changes.
+float steadyStrand(float value,float previous,float older,float ceiling,float step){
+    import std.math : abs;
+    enforce(ceiling>0&&step>=0);
+    if(value<=.05f||value>=.95f||abs(previous-older)>ceiling*.25f||
+       abs(value-previous)>ceiling)return value;
+    return value+clamp(previous-value,-step,step);
+}
+unittest{
+    assert(steadyStrand(.51f,.5f,.5f,.02f,.02f)==.5f);
+    assert(steadyStrand(.51f,.5f,.2f,.02f,.02f)==.51f);
+}
+
+/// Dampen short excursions toward transparency or opacity when the preceding
+/// estimate is closer to the interior. Preserve exact zeros and ones.
+float fringeHold(float alpha,float previous,float step,float band=.04f){
+    enforce(step>=0&&band>0&&band<.5f);
+    if(alpha>0&&alpha<band&&previous>alpha)return min(band,min(previous,alpha+step));
+    if(alpha<1&&alpha>1-band&&previous<alpha)return max(1-band,max(previous,alpha-step));
+    return alpha;
+}
+unittest{
+    assert(fringeHold(.03f,.1f,.1f)==.04f);
+    assert(fringeHold(.97f,.5f,.1f)==.96f);
+    assert(fringeHold(0,.5f,.1f)==0&&fringeHold(.5f,1,.1f)==.5f);
+}
+
+/// Prefer the previous estimate only if an alternate current estimate agrees
+/// with the direction. This protects the interior, not the full-image MAE.
+float supportedFringe(float alpha,float previous,float alternate,float step,float band=.04f){
+    auto candidate=fringeHold(alpha,previous,step,band);
+    return (candidate-alpha)*(alternate-alpha)>0?candidate:alpha;
+}
+unittest{
+    assert(supportedFringe(.02f,.05f,.01f,.01f)==.02f);
+    assert(supportedFringe(.02f,.05f,.08f,.01f)>.02f);
+    auto v=glassContext([1f,1f,1f],3,1,1,.25,.5f);
+    assert(v==[.5f,1f,.5f]);
+}

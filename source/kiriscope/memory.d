@@ -1241,3 +1241,20 @@ unittest{
     r.add(3,.89);
     assert(!r.accepted());
 }
+
+/// Preserve confident early decisions. Extend only when two non-overlapping
+/// query groups agree on the winner and pooled evidence clears both gates.
+int confirmedIdentity(IdentityRanking early,IdentityRanking later,IdentityRanking pooled,
+                      double threshold,double margin){
+    if(early.accepted())return early.winner;
+    if(early.winner!=later.winner||later.winner!=pooled.winner||
+       early.best<=early.second||later.best<=later.second)return 0;
+    return pooled.accepted(threshold,margin)?pooled.winner:0;
+}
+unittest{
+    IdentityRanking a,b;
+    a.add(1,.79);a.add(2,.72);
+    b.add(2,.78);b.add(1,.72);
+    assert(confirmedIdentity(a,a,a,.75,.05)==1);
+    assert(!confirmedIdentity(a,b,a,.75,.05));
+}
