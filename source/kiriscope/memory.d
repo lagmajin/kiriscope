@@ -1258,3 +1258,19 @@ unittest{
     assert(confirmedIdentity(a,a,a,.75,.05)==1);
     assert(!confirmedIdentity(a,b,a,.75,.05));
 }
+
+/// Experimental frame-count calibration for annotated MOT visibility gaps.
+/// Only relax similarity when the two non-overlapping groups agree. Require a
+/// larger separation for long gaps. Recalibrate for different rates or models.
+int gapIdentity(IdentityRanking early,IdentityRanking later,IdentityRanking pooled,int gap){
+    enforce(gap>=0);
+    if(gap>=120)return confirmedIdentity(early,later,pooled,.65,.10);
+    return confirmedIdentity(early,later,pooled,.8,gap>=60?.04:.08);
+}
+unittest{
+    IdentityRanking a,b;
+    a.add(1,.74);a.add(2,.6);
+    b.add(1,.7);b.add(2,.62);
+    assert(gapIdentity(a,a,a,120)==1&&gapIdentity(a,a,a,60)==0);
+    assert(!gapIdentity(a,a,b,120));
+}

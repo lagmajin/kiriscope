@@ -368,3 +368,15 @@ For a 16-frame online window with 8 new frames, write the encoder output into th
 - Apply glassContext to the raw transfit logits. At 256 square the exploratory outer-preserving rule is glassLogitMask(glassContext(logits,256,12,1,.75,.45f),.55f). The clipped mean uses a double integral image. The center penalty assumes framed subjects. Beyond squared normalized radius .75 the offset restores the original threshold 1. A discontinuity at the switch is possible.
 - confirmedIdentity keeps a confident first decision. Otherwise pass distinct rankings for the first three and next up to six observations, and the pooled ranking. Require agreement before lowering the pooled margin. The trial used a similarity floor of .8 and margins .08, .04 and .03 for gaps of 30, 60 and 120 frames. These values need independent identity labels.
 - supportedFringe(alpha,previous,alternate,.004f) limits movement to the outer .04 alpha bands and requires directional agreement. Use the prior uncorrected estimate at the same location, reset at cuts and keep bypass available. The small improvement on mixed pixels did not extend to full-image error. guardedStrand and steadyStrand are experimental comparisons.
+
+### Still layers and fog
+
+The public kiriscope.layers module implements two experiments from ArtifactStudio revision 40f89f7. It has no Qt, OpenCV or Python dependency.
+
+- splitLayers(source, mask, width, 128, 5, 4, 3) thresholds a byte mask at 128 inclusive, keeps up to four 8-connected components with at least five pixels, and pads each by three pixels. The source is interleaved straight RGBA8. Place each returned crop at its x,y offset. Equal areas use raster discovery order. The label map and queue require two full-size int planes. Output crops may overlap.
+- maskedRGBA(source, mask) multiplies existing alpha by soft coverage, rounding down. Pass true as the last argument for the inverse mask. RGB stays straight even at alpha zero.
+- compositeFog(rgba, color, transmission, FogAlpha.coverage) modifies scene-linear premultiplied float RGBA in place. The coverage option preserves source alpha. FogAlpha.medium adds the medium opacity and can affect fully transparent pixels. HDR values above one are retained.
+- cleanFringe(alpha, previous, alternate, base, priorBase, .004f, .0005f) removes faint residual alpha on consecutive zero base mattes. Elsewhere it uses supportedFringe. Use uncorrected history, bypass at cuts, and check fine transparent content before enabling.
+
+The Lab checks reference cutout pixels and both fog policies. Segmentation, feathering and layer pack serialization remain outside these primitives.
+- gapIdentity uses frame-count thresholds calibrated on annotated MOT17 gaps. Supply rankings from three initial observations, up to six subsequent observations and the combined group. The trial assumes correct boxes and track grouping. Keep it opt-in.

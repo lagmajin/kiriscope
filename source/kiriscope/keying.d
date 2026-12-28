@@ -1817,3 +1817,17 @@ unittest{
     auto v=glassContext([1f,1f,1f],3,1,1,.25,.5f);
     assert(v==[.5f,1f,.5f]);
 }
+
+/// Combine a direction-supported fringe with removal of weak persistent
+/// leakage where the base matte and its previous sample are exactly clear.
+float cleanFringe(float alpha,float previous,float alternate,float base,float priorBase,
+                  float floorAlpha,float step){
+    enforce(floorAlpha>=0&&floorAlpha<=.04f);
+    if(base==0&&priorBase==0&&alpha<=floorAlpha&&previous<=floorAlpha)
+        return max(0f,alpha-step);
+    return supportedFringe(alpha,previous,alternate,step);
+}
+unittest{
+    assert(cleanFringe(.002f,0,.002f,0,0,.004f,.004f)==0);
+    assert(cleanFringe(.002f,0,.002f,1,0,.004f,.004f)==.002f);
+}

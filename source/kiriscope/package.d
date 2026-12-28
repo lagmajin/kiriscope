@@ -5,6 +5,7 @@ public import kiriscope.sequence;
 public import kiriscope.memory;
 public import kiriscope.keying;
 public import kiriscope.maskarchive;
+public import kiriscope.layers;
 
 import std.algorithm : min, max, clamp;
 import std.exception : enforce;
