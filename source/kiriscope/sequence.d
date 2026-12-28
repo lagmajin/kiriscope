@@ -394,10 +394,14 @@ size_t stabilizeGaps(ref ParallaxFrame current,ref const ParallaxFrame prior,
 }
 
 /// Copy an inferred RGB8 image only into the missing pixels.
-void applyGapRGB(ref ParallaxFrame frame,const(ubyte)[] prediction){
+void applyGapRGB(ref ParallaxFrame frame,const(ubyte)[] prediction,double weight=1){
+    enforce(weight>=0&&weight<=1,"Invalid inpaint weight");
     enforce(frame.rgb.length==prediction.length&&frame.rgb.length==3*frame.valid.length,
             "Invalid inpaint dimensions");
-    foreach(i,v;frame.valid)if(!v)frame.rgb[i*3..i*3+3]=prediction[i*3..i*3+3];
+    foreach(i,v;frame.valid)if(!v)foreach(c;0..3){
+        auto k=3*i+c;
+        frame.rgb[k]=cast(ubyte)round((1-weight)*frame.rgb[k]+weight*prediction[k]);
+    }
 }
 unittest {
     ubyte[] rgb=[10,10,10, 20,20,20],z=[0,0];
@@ -405,6 +409,8 @@ unittest {
     a.valid[0]=0;b.valid[0]=0;
     a.rgb[]=30;
     assert(stabilizeGaps(b,a,2,0,0)==1&&b.rgb[0]==20&&b.rgb[3]==20);
+    applyGapRGB(b,a.rgb,.5);
+    assert(b.rgb[0]==25&&b.rgb[3]==20);
     applyGapRGB(b,a.rgb);
     assert(b.rgb[0]==30&&b.rgb[3]==20);
 }
