@@ -312,6 +312,21 @@ final class PlaneIdentities {
     /// Enable local motion support for deforming or partly out-of-frame regions.
     bool localSupport;
     bool refineSupport;
+    /// Enable before the first update. Best for targets fixed to the scene.
+    /// Uses a separate center-patch gate for camera motion proposals.
+    bool bridgeGaps;
+    private Image motionFrame;
+    private static double centerMatch(ref Entry e,const Image im,const ref Quad q){
+        Point a,b;
+        foreach(j,p;e.initial){
+            a.x+=p.x/4;a.y+=p.y/4;b.x+=q[j].x/4;b.y+=q[j].y/4;
+        }
+        Feature key,cur;
+        if(!describe(e.templateImage,a,1,0,key)||!describe(im,b,1,0,cur))return -1;
+        double v=0;
+        foreach(j;0..49)v+=key.values[j]*cur.values[j];
+        return v;
+    }
     bool verifyRecovery;
 
     // Independent samples between the 8x8 search sites. Never update the key on a miss.
@@ -517,7 +532,9 @@ final class PlaneIdentities {
     private struct Entry {
         PlaneIdentity last;
         PlaneAnchor anchor;
-        Quad initial,pending;
+        Quad initial,pending,motion;
+        uint age;
+        bool uncertainStart;
         Image templateImage;
         Point[] features;
         float[] variants;
@@ -605,7 +622,7 @@ final class PlaneIdentities {
         foreach(p;quad)enforce(p.x>=0&&p.x<=im.width-1&&p.y>=0&&p.y<=im.height-1);
         Entry e;
         e.last=PlaneIdentity(id,quad,PlaneState.visible,1);
-        e.initial=quad;
+        e.initial=quad;e.motion=quad;
         e.templateImage=im;
         e.features=detect(im,quad[],null);
         if(e.features.length>96)e.features=e.features[0..96];
@@ -623,12 +640,28 @@ final class PlaneIdentities {
         enforce(entries.length && frame.width==width && frame.height==height);
         auto im=frame.gray();
         auto result=new PlaneIdentity[entries.length];
+        PlaneResult camera;
+        if(bridgeGaps){
+            auto prior=motionFrame.width?motionFrame:entries[0].templateImage;
+            camera=trackPlaneNative(prior,im,entries[0].initial,2,false,gpu);
+            motionFrame=im;
+        }
         auto proposals=new Quad[entries.length];
         auto trials=new PlaneAnchor[entries.length];
         foreach(i,ref e;entries){
             auto r=e.last;
             r.state=PlaneState.hidden;r.similarity=-1;
             trials[i]=e.anchor;
+            if(bridgeGaps && camera.valid && camera.inliers>=10){
+                auto next=e.motion;
+                bool good=true;
+                foreach(ref p;next){
+                    auto u=project(camera.matrix,Point(p.x,p.y));
+                    if(!(abs(p.x-u.x)<32 && abs(p.y-u.y)<32)){good=false;break;}
+                    p=PlanePoint(cast(float)u.x,cast(float)u.y);
+                }
+                if(good)e.motion=next;
+            }
             if(e.last.visible){
                 auto step=trials[i].updateAdaptive(im,2,8,gpu);
                 if(step.valid && step.inliers>=5){
@@ -657,6 +690,16 @@ final class PlaneIdentities {
                     }
                 }
             }else{
+                auto nearby=e.motion;
+                double evidence=bridgeGaps?centerMatch(e,im,nearby):-1;
+                if(bridgeGaps && evidence>=0.64){
+                    proposals[i]=nearby;
+                    r.similarity=evidence;
+                    r.state=e.last.state==PlaneState.tentative && distance(e.pending,nearby)<=12
+                        ?PlaneState.recovered:PlaneState.tentative;
+                    result[i]=r;
+                    continue;
+                }
                 r.similarity=search(e,im,proposals[i],gpu);
                 if(allowProjective && r.similarity<0.98){
                     Quad alternative;
@@ -671,6 +714,7 @@ final class PlaneIdentities {
                         ?PlaneState.recovered:PlaneState.tentative;
                 }
             }
+
             result[i]=r;
         }
         // A visible plane has priority over an overlapping re-entry proposal.
@@ -691,6 +735,14 @@ final class PlaneIdentities {
                 e.anchor=r.state==PlaneState.recovered?PlaneAnchor(im,r.corners):trials[i];
             }else if(r.state==PlaneState.tentative)e.pending=proposals[i];
             e.last=r;
+            // Publish only after a weak initialization has survived a short window.
+            // Keep following the internal hypothesis while holding the public ID.
+            if(bridgeGaps){
+                if(e.age==0)e.uncertainStart=r.similarity<0.82;
+                if(e.uncertainStart && e.age<8 && r.state==PlaneState.visible)
+                    r.state=PlaneState.tentative;
+                e.age++;
+            }
         }
         return result;
     }
@@ -786,6 +838,8 @@ final class MaskPlaneStream {
     private Provider provider;
     /// Reject implausible one-frame extrapolation off a small visible patch.
     bool checkGeometry=true;
+    /// Derive the tracked quad from the preceding mask instead of extrapolating to frame corners.
+    bool useMaskBounds;
     private static bool plausible(const(PlanePoint)[4] src,const(PlanePoint)[4] dst){
         foreach(i,p;src){
             auto q=src[(i+1)%4],a=dst[i],b=dst[(i+1)%4];
@@ -815,6 +869,14 @@ final class MaskPlaneStream {
         }
         if(!index)previous=fetch(0);
         auto observed=fetch(index+1);
+        if(useMaskBounds && previous.length){
+            uint l=width,r=0,t=height,b=0;
+            foreach(i,value;previous)if(value){
+                uint x=cast(uint)i%width,y=cast(uint)i/width;
+                l=min(l,x);r=max(r,x);t=min(t,y);b=max(b,y);
+            }
+            corners=[PlanePoint(l,t),PlanePoint(r,t),PlanePoint(r,b),PlanePoint(l,b)];
+        }
         SegmentedPlane r;
         if(previous.length && observed.length)
             r=trackSegmentedPlane(before,current,corners,previous,observed,2,gpu);
@@ -837,4 +899,52 @@ unittest {
     assert(!s.next(im,im,corners).plane.valid);
     s.reset();
     assert(s.next(im,im,corners).coverage[2080]==255);
+}
+
+/// Consume a binary mask pipe in frame order. Producer may run concurrently.
+/// One byte per pixel, no header. A short frame is a protocol error.
+final class BinaryMaskReader {
+    import std.stdio : File;
+    private File input;
+    private ubyte[] buffer;
+    private size_t nextIndex;
+    this(File input,uint width,uint height){
+        enforce(width && height && width<=int.max/height);
+        this.input=input;
+        buffer=new ubyte[width*height];
+    }
+    const(ubyte)[] readFrame(size_t index){
+        enforce(index==nextIndex,"Mask frame out of order");
+        size_t pos;
+        while(pos<buffer.length){
+            auto chunk=input.rawRead(buffer[pos..$]);
+            enforce(chunk.length,"Truncated mask frame");
+            pos+=chunk.length;
+        }
+        nextIndex++;
+        return buffer;
+    }
+}
+
+unittest {
+    import std.stdio : File;
+    import std.exception : assertThrown;
+    auto file=File.tmpfile();
+    ubyte[] bytes=[1,2,3,4,5];
+    file.rawWrite(bytes);
+    file.rewind();
+    auto source=new BinaryMaskReader(file,2,2);
+    assertThrown(source.readFrame(1));
+    assert(source.readFrame(0)==[1,2,3,4]);
+    assertThrown(source.readFrame(1));
+    auto ids=new PlaneIdentities;
+    ids.bridgeGaps=true;
+    auto pattern=Image(88,88),blank=Image(88,88);
+    uint seed=4;
+    foreach(ref value;pattern.pixels){seed=seed*1664525+1013904223;value=cast(ubyte)(seed>>24);}
+    ids.add(0,pattern,[PlanePoint(8,8),PlanePoint(72,8),PlanePoint(72,72),PlanePoint(8,72)]);
+    assert(ids.update(pattern)[0].visible);
+    assert(!ids.update(blank)[0].visible);
+    assert(ids.update(pattern)[0].state==PlaneState.tentative);
+    assert(ids.update(pattern)[0].state==PlaneState.recovered);
 }

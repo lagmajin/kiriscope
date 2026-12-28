@@ -1005,3 +1005,59 @@ final class ResidentLK {
         }
     }
 }
+
+/// Cached RGB8/RGBA8 point curve followed by optional finite Gaussian.
+/// One instance per fixed effect and clip. Temporal filters require full frames.
+final class ChangedRowsVideo {
+    private VideoPipeline pipe;
+    private ColorCurve curve;
+    private uint height, stride, radius;
+    private bool straight, ready;
+    private double sigma;
+    private ubyte[] input, output, work;
+    private uint transferred;
+    uint rowsTransferred() const {return transferred;}
+    this(Context ctx,uint w,uint h,uint channels,ColorCurve lut,double blurSigma=0,bool straightAlpha=false){
+        import std.math : ceil;
+        enforce(blurSigma>=0 && ceil(3*blurSigma)<=32 && (!straightAlpha || channels==4));
+        pipe=ctx.video(w,h,channels);
+        height=h;stride=w*channels;curve=lut;
+        straight=straightAlpha;sigma=blurSigma;radius=cast(uint)ceil(3*sigma);
+        input=new ubyte[stride*h];output=new ubyte[input.length];work=new ubyte[input.length];
+    }
+    /// Borrowed result, valid until the next call.
+    const(ubyte)[] process(const(ubyte)[] frame){
+        import std.algorithm : min;
+        import core.stdc.string : memcmp;
+        pipe.checkFrame();
+        enforce(frame.length==input.length);
+        uint lo=0,hi=height;
+        transferred=0;
+        if(ready){
+            bool same(uint row){
+                auto k=row*stride;
+                return memcmp(input.ptr+k,frame.ptr+k,stride)==0;
+            }
+            while(lo<hi && same(lo))lo++;
+            if(lo==hi)return output;
+            while(hi>lo && same(hi-1))hi--;
+        }
+        // Changed pixels affect r more rows. Computing those outputs needs another r.
+        uint top=lo>radius?lo-radius:0,bottom=min(height,hi+radius);
+        uint start=top>radius?top-radius:0,end=min(height,bottom+radius);
+        ready=false;
+        pipe.job.h=end-start;
+        scope(exit)pipe.job.h=height;
+        pipe.upload(frame[start*stride..end*stride]).curve(curve);
+        if(radius)pipe.blur(sigma,straight);
+        if(top==start && bottom==end)pipe.download(output[start*stride..end*stride]);
+        else{
+            pipe.download(work[0..(end-start)*stride]);
+            output[top*stride..bottom*stride]=work[(top-start)*stride..(bottom-start)*stride];
+        }
+        input[lo*stride..hi*stride]=frame[lo*stride..hi*stride];
+        transferred=end-start;
+        ready=true;
+        return output;
+    }
+}
