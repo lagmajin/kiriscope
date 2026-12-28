@@ -1075,3 +1075,25 @@ unittest{
     ubyte[4096] a;
     assert(refinePerspective(a,a,64,CameraSimilarity.init).p==ProjectiveCamera.init.p);
 }
+/// Search local residual motion around the projective prediction, excluding center.
+int[2] parallaxMatch(const(ubyte)[] prev,const(ubyte)[] cur,int w,int x,int y,int u,int v){
+    import std.math : abs;
+    enforce(w>=15&&cur.length==prev.length&&cur.length%w==0&&cur.length<int.max);
+    int h=cast(int)cur.length/w;
+    int[2] best=[u,v];
+    if(x<3||y<3||x>=w-3||y>=h-3||u<7||v<7||u>=w-7||v>=h-7)return best;
+    int score=int.max;
+    foreach(j;-4..5)foreach(i;-4..5){
+        int e=12*(abs(i)+abs(j));
+        foreach(b;-3..4)foreach(a;-3..4)if(a||b)
+            e+=min(40,abs(int(cur[(y+b)*w+x+a])-prev[(v+j+b)*w+u+i+a]));
+        if(e<score){best=[u+i,v+j];score=e;}
+    }
+    return best;
+}
+unittest{
+    ubyte[400] a,b;
+    foreach(i,ref p;a)p=cast(ubyte)(i*37);
+    b[0..398]=a[2..400];
+    assert(parallaxMatch(a,b,20,10,10,10,10)==[12,10]);
+}

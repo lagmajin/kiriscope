@@ -722,3 +722,45 @@ unittest{
     byte[] scores=[0,4,1,-2,4,7];
     assert(maskOwner(scores,3,0)==0&&maskOwner(scores,3,1)==1&&maskOwner(scores,3,2)==2);
 }
+/// Reinitialize online state when replacing the preview with a full window.
+int previewFrames(int frames,int fps,int budgetMs,int window=16){
+    enforce(frames>0&&fps>0&&budgetMs>=0&&window>=2);
+    return cast(int)min(frames,window,1L+long(fps)*budgetMs/1000);
+}
+unittest{
+    assert(previewFrames(80,24,125)==4);
+    assert(previewFrames(2,24,625)==2);
+}
+/// Maximum total IoU for a small fixed set of unordered instance masks.
+/// Returns the candidate index for each previous identity.
+int[] assignMasks(const(byte)[] prev,const(byte)[] cur,int count){
+    enforce(count>0&&count<=8&&prev.length==cur.length&&prev.length&&prev.length%count==0);
+    auto n=prev.length/count;
+    double[8][8] score;
+    foreach(i;0..count)foreach(j;0..count){
+        size_t common,total;
+        foreach(p;0..n){
+            bool a=prev[i*n+p]>0,b=cur[j*n+p]>0;
+            common+=a&&b;total+=a||b;
+        }
+        score[i][j]=total?double(common)/total:0;
+    }
+    int[8] path,best;
+    double top=-1;
+    void search(int i,int used,double sum){
+        if(i==count){
+            if(sum>top){top=sum;best=path;}
+            return;
+        }
+        foreach(j;0..count)if(!(used&(1<<j))){
+            path[i]=j;
+            search(i+1,used|(1<<j),sum+score[i][j]);
+        }
+    }
+    search(0,0,0);
+    return best[0..count].dup;
+}
+unittest{
+    byte[] a=[1,0,0,1],b=[0,1,1,0];
+    assert(assignMasks(a,b,2)==[1,0]);
+}

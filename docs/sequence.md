@@ -209,3 +209,11 @@ assert(restored == doc);
 * keying.stabilizeGlass blends aligned linear RGB layers when refraction offsets agree and reflection and transmission differences are small. Pass offset differences in pixels. Align history before calling.
 * memory.maskOwner resolves planar signed positive logits to one-based IDs per pixel. Retain raw masks for uncertain overlaps. This does not guarantee identity through occlusions.
 * keying.strandOpacity projects RGB onto a local foreground and known plate segment. Default liftOnly preserves the input lower bound. Poor color separation falls back to the existing estimate. Excess opacity cannot be removed in this mode.
+
+## Preview and temporal refinement
+
+* memory.previewFrames converts an input wait budget to a frame count including frame zero. Prime a separate preview, then reset the model and reuse the decoded prefix in the full first window.
+* sequence.parallaxMatch searches ±4 pixels around a projected integer coordinate with a clipped 7×7 patch, omitting the center. The caller must handle off-image predictions. Motion can include independent objects.
+* keying.fitGlassPatch estimates transmission and reflection on the same checkerboard as fitRefraction with evenGrid disabled. Test on the complementary pixels before enabling on a new material.
+* memory.assignMasks matches 1–8 signed logit planes by maximum total IoU. A fixed object count is required. Enumeration is factorial. Reject ambiguous or absent detections upstream since this always assigns all slots.
+* keying.steadyStrandDetail expects a per-pixel history initialized to first-frame alpha minus the lower bound. Supply current and previous observed RGB in [0,1]. Reset at cuts. steadyStrand can smooth the full matte at the cost of greater motion lag.

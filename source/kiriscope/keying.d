@@ -836,3 +836,50 @@ unittest{
     assert(strandOpacity(p,b,f,.8f)==.8f);
     assert(strandOpacity(p,b,f,0)==.5f&&strandOpacity(p,b,b,.2f)==.2f);
 }
+/// Fit linear reflected radiance after a checkerboard refraction search.
+GlassLayer fitGlassPatch(const(KeyRGB)[] obs,const(KeyRGB)[] plate,int w,
+    int x,int y,RefractedBlock ray){
+    enforce(w>=8&&obs.length==plate.length&&obs.length<=int.max&&obs.length%w==0);
+    foreach(q;[long(x),long(x)+ray.dx])enforce(q>=0&&q+8<=w);
+    foreach(q;[long(y),long(y)+ray.dy])enforce(q>=0&&q+8<=obs.length/w);
+    KeyRGB[32] a,b;
+    foreach(j;0..32){
+        int i=(y+j/4)*w+x+2*(j%4)+(j/4)%2;
+        a[j]=obs[i];b[j]=plate[i+ray.dy*w+ray.dx];
+    }
+    return separateGlass(a,b);
+}
+unittest{
+    KeyRGB[64] a,b;
+    foreach(i;0..64){
+        b[i][]=float(i)/64;
+        a[i][]=float(i)/128+.1f;
+    }
+    auto g=fitGlassPatch(a,b,8,0,0,RefractedBlock(0,0,1));
+    assert(g.transmission>.49f&&g.transmission<.51f);
+}
+/// Suppress small matte oscillations only when both color and alpha agree.
+float steadyStrand(float now,float past,KeyRGB pixel,KeyRGB previous){
+    import std.math : abs;
+    float d=0;
+    foreach(c;0..3)d+=abs(pixel[c]-previous[c]);
+    if(!(d<.06f&&abs(now-past)<.12f))return now;
+    return now+.65f*(1-d/.06f)*(past-now);
+}
+unittest{
+    KeyRGB a=[0f,0f,0f];
+    assert(steadyStrand(.55f,.5f,a,a)<.55f);
+    assert(steadyStrand(.9f,.5f,a,a)==.9f);
+}
+/// Filter only the nonnegative detail above the plate/matte lower bound.
+float steadyStrandDetail(float now,float lower,ref float history,KeyRGB pixel,KeyRGB previous){
+    import std.algorithm : min,max;
+    history=steadyStrand(max(0f,now-lower),history,pixel,previous);
+    return min(1f,lower+history);
+}
+unittest{
+    float history=.04f;
+    KeyRGB p=[0f,0f,0f];
+    assert(steadyStrandDetail(.9f,.9f,history,p,p)>.9f);
+    assert(steadyStrandDetail(1f,1f,history,p,p)==1);
+}
