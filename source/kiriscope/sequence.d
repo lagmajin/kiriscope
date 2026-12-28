@@ -737,3 +737,16 @@ unittest {
     assert(motionDepth(.5f,.52f,.51f,2,0,0)>.51f);
     assert(motionDepth(.5f,.52f,.51f,2,1,0)==.51f);
 }
+
+/// Limit the lag of moving depth edges and discard history inconsistent with the raw warp.
+float suppressTrail(float current,float filtered,float rawWarp,float limit=.003f){
+    import std.math : abs;
+    import std.algorithm : clamp;
+    enforce(limit>=0,"Invalid trail limit");
+    if(abs(current-rawWarp)>.02f)return current;
+    return current+clamp(filtered-current,-limit,limit);
+}
+unittest {
+    assert(suppressTrail(.5f,.51f,.6f)==.5f);
+    assert(suppressTrail(.5f,.51f,.51f)<.504f);
+}

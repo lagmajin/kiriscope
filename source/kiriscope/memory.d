@@ -246,3 +246,36 @@ unittest {
     assert(tokenCandidates([1f,0],[0f,1,1,0,-1,0],2)==[1,0]);
     assert(!acceptKeyframe(.5f,7)&&acceptKeyframe(.7f,5,4));
 }
+
+/// Point-local schedule. Report visibility and prediction error only on requested frames.
+struct KeyframeSchedule {
+    private int elapsed,interval=10;
+    bool due(float speed){
+        ++elapsed;
+        return elapsed>=interval||(speed>=5&&elapsed>=3);
+    }
+    void update(bool visible,double error){
+        elapsed=0;
+        interval=!visible?2:error>4?3:error>1.5?6:15;
+    }
+}
+unittest {
+    KeyframeSchedule s;
+    foreach(i;0..9)assert(!s.due(0));
+    assert(s.due(0));s.update(false,0);
+    assert(!s.due(0)&&s.due(0));
+}
+
+/// Retain CoTracker locations supported by nearby semantic tokens.
+bool tokenSupport(double localScore,double globalScore,double tolerance=.10){
+    enforce(tolerance>=0,"Invalid similarity margin");
+    return localScore>=globalScore-tolerance;
+}
+double guidedScore(double semantic,double patch,double distance){
+    enforce(distance>=0,"Invalid displacement");
+    return .4*semantic+.6*patch-.025*distance;
+}
+unittest {
+    assert(tokenSupport(.83,.9)&&!tokenSupport(.6,.9));
+    assert(guidedScore(.8,.8,2)>guidedScore(.8,.8,10));
+}

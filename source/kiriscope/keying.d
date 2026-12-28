@@ -391,3 +391,41 @@ unittest {
     assert(trimapPrior(0,1)==0&&trimapPrior(1,0)==1);
     assert(trimapPrior(0,0)==.5f);
 }
+
+/// Effective transmission and refractive offset for an 8x8 block in normalized RGB.
+struct RefractedBlock {
+    int dx,dy;
+    float transmission=1;
+}
+RefractedBlock fitRefraction(const(KeyRGB)[] obs,const(KeyRGB)[] plate,int width,
+    int x,int y,int radius){
+    enforce(width>0&&obs.length==plate.length&&obs.length<=int.max&&obs.length%width==0&&
+        radius>=0&&radius<=64&&x>=radius&&y>=radius&&long(x)+8+radius<=width&&
+        long(y)+8+radius<=obs.length/width,"Invalid refraction area");
+    RefractedBlock result;
+    double best=double.max;
+    foreach(dy;-radius..radius+1)foreach(dx;-radius..radius+1){
+        double dot=0,energy=0;
+        foreach(v;0..8)for(int u=v%2;u<8;u+=2){
+            int i=(y+v)*width+x+u,j=i+dy*width+dx;
+            foreach(c;0..3){
+                dot+=obs[i][c]*plate[j][c];
+                energy+=plate[j][c]*plate[j][c];
+            }
+        }
+        double t=energy>1e-9?clamp(dot/energy,0.,1.):1.;
+        double cost=t*(t*energy-2*dot)+.0001*(dx*dx+dy*dy);
+        if(cost<best){best=cost;result=RefractedBlock(dx,dy,cast(float)t);}
+    }
+    return result;
+}
+unittest {
+    KeyRGB[100] a,b;
+    foreach(i;0..100){
+        b[i]=[float(i%7)/7,float(i%11)/11,1f];
+        a[i]=[0f,0f,0f];
+    }
+    foreach(i;0..99)foreach(c;0..3)a[i][c]=.5f*b[i+1][c];
+    auto r=fitRefraction(a,b,10,1,1,1);
+    assert(r.dx==1&&r.dy==0&&r.transmission==.5f);
+}
