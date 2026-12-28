@@ -2,7 +2,7 @@
 
 D言語の画像・動画処理ライブラリです。CPUの画像処理はDで実装し、PNG入出力にはlibpng 1.6を使います。OpenCVは比較用で、本体へのリンクは不要です。
 
-[画像処理基盤とAPI](docs/foundation.md) ・ [領域解析のサンプル](examples/regions.d) ・ [OpenCVとの実測比較](benchmarks/foundation.csv)
+[CPU並列ぼかしとSIMDの実測](docs/cpu.md) ・ [画像処理基盤とAPI](docs/foundation.md) ・ [領域解析のサンプル](examples/regions.d) ・ [OpenCVとの実測比較](benchmarks/foundation.csv)
 
 ```d
 import kiriscope;

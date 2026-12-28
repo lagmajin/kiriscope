@@ -1,6 +1,7 @@
 module kiriscope;
 
 public import kiriscope.mat;
+public import kiriscope.cpu;
 public import kiriscope.imgproc;
 public import kiriscope.geometry;
 public import kiriscope.regions;

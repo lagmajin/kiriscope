@@ -8,6 +8,7 @@
 #define API extern "C"
 #endif
 
+API void referenceThreads(int n){ cv::setNumThreads(n); }
 API const char* referenceVersion(){
     cv::setNumThreads(1);
     return CV_VERSION;
