@@ -158,6 +158,12 @@ struct FractionalOffset {float x,y;}
 /// Refine an integer match on a half-pixel lattice.
 FractionalOffset halfPlate(const(ubyte)[] current,const(ubyte)[] reference,int width,
     int x,int y,int w,int h,PlateOffset seed){
+    return refinePlate(current,reference,width,x,y,w,h,FractionalOffset(seed.x,seed.y),.5f);
+}
+
+FractionalOffset refinePlate(const(ubyte)[] current,const(ubyte)[] reference,int width,
+    int x,int y,int w,int h,FractionalOffset seed,float spacing){
+    enforce(spacing>0&&spacing<=1,"Invalid refinement spacing");
     import std.math : abs;
     enforce(width>0&&current.length==reference.length&&current.length<=int.max&&
         current.length%(3L*width)==0&&x>=0&&y>=0&&w>0&&h>0&&long(x)+w<=width&&
@@ -165,7 +171,7 @@ FractionalOffset halfPlate(const(ubyte)[] current,const(ubyte)[] reference,int w
     float best=float.max;
     auto result=FractionalOffset(seed.x,seed.y);
     foreach(dy;[0,-1,1])foreach(dx;[0,-1,1]){
-        float a=seed.x+dx*.5f,b=seed.y+dy*.5f,cost=0;
+        float a=seed.x+dx*spacing,b=seed.y+dy*spacing,cost=0;
         for(int v=y;v<y+h;v+=2)for(int u=x;u<x+w;u+=2)
             foreach(c;0..3)cost+=abs(current[3*(v*width+u)+c]-samplePlane(reference,width,u+a,v+b,3,c));
         if(cost<best){best=cost;result=FractionalOffset(a,b);}
@@ -177,6 +183,7 @@ unittest {
     assert(samplePlane(s,2,.5f,.5f)==3);
     ubyte[48] a,b;
     foreach(i;0..16){a[i*3]=cast(ubyte)(2*i+1);b[i*3]=cast(ubyte)(2*i);}
+    assert(refinePlate(a,b,4,0,0,3,3,FractionalOffset(.25f,0),.25f).x==.5f);
     assert(halfPlate(a,b,4,0,0,3,3,PlateOffset()).x==.5f);
 }
 
@@ -218,4 +225,22 @@ unittest {
     ubyte[75] a;
     a[0]=255;
     assert(registerPlate(a,a,5,[PlateTransform.make(90,1),PlateTransform()],1)==1);
+}
+
+
+/// Per-channel envelope of plausible background colors.
+float envelopeOpacity(KeyRGB pixel, const(KeyRGB)[] candidates){
+    enforce(candidates.length>0,"Missing background");
+    KeyRGB lo=[1,1,1],hi=[0,0,0],nearest;
+    foreach(b;candidates)foreach(c;0..3){
+        enforce(b[c]>=0&&b[c]<=1,"Invalid background");
+        lo[c]=min(lo[c],b[c]);hi[c]=max(hi[c],b[c]);
+    }
+    foreach(c;0..3)nearest[c]=clamp(pixel[c],lo[c],hi[c]);
+    return plateOpacity(pixel,nearest);
+}
+unittest {
+    KeyRGB[] colors=[[.2f,.8f,0f],[.8f,.2f,0f]];
+    assert(envelopeOpacity([.5f,.5f,0],colors)==0);
+    assert(envelopeOpacity([.5f,.5f,1],colors)==1);
 }

@@ -564,3 +564,38 @@ unittest {
     assert(centerTokens(tokens,3,1)==[5f]);
     assert(centerTokens(tokens,3,3)==[5f]);
 }
+
+/// Empirical probability of unchanged foreground membership after warping.
+struct HistoryModel {
+    private uint[64] total,stable;
+    private static int bin(float residual,float mismatch,int luma){
+        import std.algorithm : min;
+        import std.math : abs;
+        return (cast(int)min(3f,abs(residual)*100)*4+cast(int)min(3f,abs(mismatch)*2))*4+
+            min(3,abs(luma)/4);
+    }
+    void observe(float residual,float mismatch,int luma,bool same){
+        int i=bin(residual,mismatch,luma);
+        ++total[i];stable[i]+=same;
+    }
+    float confidence(float residual,float mismatch,int luma)const{
+        int i=bin(residual,mismatch,luma);
+        return (stable[i]+1f)/(total[i]+2f);
+    }
+}
+unittest {
+    HistoryModel m;
+    assert(m.confidence(0,0,0)==.5f);
+    m.observe(0,0,0,true);
+    assert(m.confidence(0,0,0)>.5f&&m.confidence(.05f,0,0)==.5f);
+}
+
+/// gap excludes the current candidate and the last visible reference.
+double gapScore(double local,double semantic,int gap,int limit=5){
+    enforce(gap>=0&&limit>0&&local>=-1&&local<=1&&semantic>=-1&&semantic<=1,"Invalid gap or score");
+    return gap>=limit?local:(local+semantic)*.5;
+}
+unittest {
+    assert(gapScore(.8,.4,5)==.8);
+    assert(gapScore(.8,.4,4)<.7);
+}
