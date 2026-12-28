@@ -338,3 +338,20 @@ unittest {
     auto level=halfRGB(img[],24);
     assert(pyramidOffset(img[],img[],level,level,24,8,8)==FractionalOffset(0,0));
 }
+
+/// Subtract the estimated observation uncertainty before dividing by channel headroom.
+float uncertainOpacity(KeyRGB pixel,KeyRGB plate,KeyRGB error){
+    float bound=0;
+    foreach(c;0..3){
+        float p=pixel[c],b=plate[c],e=error[c];
+        enforce(p>=0&&p<=1&&b>=0&&b<=1&&e>=0,"Invalid color interval");
+        if(p>b+e)bound=max(bound,(p-b-e)/(1-b));
+        if(p<b-e)bound=max(bound,(b-p-e)/b);
+    }
+    return bound;
+}
+unittest {
+    KeyRGB p=[1,0,0],b=[.999f,0,0];
+    assert(uncertainOpacity(p,b,[.002f,0,0])==0);
+    assert(uncertainOpacity(p,b,[0,0,0])==plateOpacity(p,b));
+}

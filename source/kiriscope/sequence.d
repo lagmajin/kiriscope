@@ -624,3 +624,69 @@ unittest {
     assert(adaptiveReid(.25,.75,.75,.75,5)<.5);
     assert(adaptiveReid(.25,.75,.1,.75,0)<.5);
 }
+
+/// Condition a history estimate on local depth range and shrink sparse bins toward the pooled estimate.
+struct EdgeHistory {
+    private HistoryModel[3] bands;
+    private static int band(float width){return width<.15f?0:width<.3f?1:2;}
+    void observe(float width,float residual,float fb,int lum,bool same){
+        bands[band(width)].observe(residual,fb,lum,same);
+    }
+    void merge(ref const EdgeHistory other){
+        foreach(i;0..3)bands[i].merge(other.bands[i]);
+    }
+    float probability(float width,float residual,float fb,int lum,float prior)const{
+        enforce(prior>=0&&prior<=1,"Invalid probability");
+        auto i=HistoryModel.bin(residual,fb,lum);
+        auto b=band(width);
+        return (bands[b].stable[i]+32*prior)/(bands[b].total[i]+32f);
+    }
+}
+unittest {
+    EdgeHistory m;
+    assert(m.probability(.1f,0,0,0,.75f)==.75f);
+    m.observe(.1f,0,0,0,false);
+    assert(m.probability(.1f,0,0,0,.75f)<.75f);
+    assert(m.probability(.4f,0,0,0,.75f)==.75f);
+}
+
+/// Calibrate similarity scores without fine-tuning the feature extractor.
+struct ReturnCalibrator {
+    alias Features=double[4];
+    private double[5] weights=0;
+    double predict(Features x)const{
+        import std.math : exp;
+        double z=weights[4];
+        foreach(i,v;x)z+=weights[i]*v;
+        return 1/(1+exp(-z));
+    }
+    /// Refit only the intercept on representative training examples.
+    void adjustPrior(const(Features)[] x,const(bool)[] y){
+        enforce(x.length&&x.length==y.length,"Invalid calibration set");
+        foreach(iter;0..100){
+            double delta=0;
+            foreach(i,row;x)delta+=predict(row)-(y[i]?1:0);
+            weights[4]-=delta/x.length;
+        }
+    }
+    void fit(const(Features)[] samples,const(bool)[] labels){
+        enforce(samples.length&&samples.length==labels.length,"Invalid training set");
+        weights[]=0;
+        foreach(iter;0..300){
+            double[5] grad=0;
+            foreach(j,x;samples){
+                double delta=predict(x)-(labels[j]?1:0);
+                foreach(i,v;x)grad[i]+=delta*v;
+                grad[4]+=delta;
+            }
+            foreach(i,ref w;weights)w-=.25*(grad[i]/samples.length+(i==4?0:.01*w));
+        }
+    }
+}
+unittest {
+    ReturnCalibrator m;
+    ReturnCalibrator.Features[] x=[[-1.,0,0,0],[1.,0,0,0]];
+    m.fit(x,[false,true]);
+    m.adjustPrior(x,[false,true]);
+    assert(m.predict(x[0])<.5&&m.predict(x[1])>.5);
+}
