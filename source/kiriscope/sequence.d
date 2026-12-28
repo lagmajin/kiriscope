@@ -1107,3 +1107,13 @@ unittest{
     assert(parallaxMatch(a,b,20,10,10,10,10)==[12,10]);
     assert(parallaxMatch(a,b,20,10,10,10,10,true)==[12,10]);
 }
+/// Rows are x,y,u,v. The last two fields are replaced by matched coordinates.
+alias ParallaxKernel = extern(C) int function(const(ubyte)*,const(ubyte)*,int,int,int*,int);
+void gpuParallax(ParallaxKernel kernel,const(ubyte)[] prev,const(ubyte)[] cur,int w,int[4][] rows){
+    enforce(kernel !is null&&w>=15&&prev.length==cur.length&&cur.length%w==0&&cur.length<int.max&&cur.length/w>=15&&rows.length<int.max);
+    if(rows.length)enforce(kernel(prev.ptr,cur.ptr,w,cast(int)(cur.length/w),rows[0].ptr,cast(int)rows.length)==0,"CUDA parallax failed");
+}
+unittest{
+    import std.exception : assertThrown;
+    assertThrown(gpuParallax(null,null,null,0,null));
+}

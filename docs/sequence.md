@@ -225,3 +225,11 @@ assert(restored == doc);
 * keying.preferReflection compares two fitted layers on separate validation samples. A relative improvement greater than 5% enables the additive term. Reserve independent test pixels for evaluation.
 * memory.retainMaskReference signals that all planes fall below a minimum positive area. Skip reference updates until masks return. This does not handle partial disappearance or scene changes.
 * keying.strandSource returns a previous matte index from a 3×3 SAD search within ±2 pixels. Read previous RGB and alpha history at this index and write to a separate current buffer. Check ROI validity separately.
+
+## Fixed encoder batches, CUDA patch matching and confidence
+
+* memory.encoderBatch returns the greatest common divisor of preview length, window and stride. Use the same batch width for both control and shared runs. Pad only the final incomplete group with the last real frame and trim the output. Compare to the original full-width baseline separately.
+* sequence.gpuParallax accepts a ParallaxKernel resolved from the CUDA library export kiriParallax. Supply two equally sized 8-bit grayscale frames and int[4] rows (x,y,predictedX,predictedY). Last two fields are overwritten. The call includes host transfers and synchronizes on readback. Scratch storage is reused per host thread. Keep the CUDA device and context fixed throughout the thread lifetime. The 81 candidates break ties in raster order.
+* keying.swapTransmission adds the difference between estimated new and old transmitted radiance, weighted by transmission. Supply linear colors and an externally estimated glass region. Output is clipped to [0,1].
+* memory.matchAppearance assigns 1–8 equal-length nonzero descriptors by maximum summed cosine. Return values index the candidates in gallery order. Use only for fixed groups where all identities are present.
+* keying.strandConfidence takes a previous index q from strandSource. Return zero on nonreciprocal motion or no improvement over stationary history. Blend toward warped detail by this weight. Use separate history buffers and reject indices outside the active region.

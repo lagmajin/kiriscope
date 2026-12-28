@@ -921,3 +921,35 @@ unittest{
     a[54]=255;b[55]=255;
     assert(strandSource(a,b,10,55)==54);
 }
+/// Replace estimated transmitted light while preserving observed highlights.
+KeyRGB swapTransmission(KeyRGB pixel,KeyRGB oldLight,KeyRGB newLight,float amount){
+    import std.algorithm : clamp;
+    KeyRGB outColor;
+    foreach(c;0..3)outColor[c]=clamp(pixel[c]+amount*(newLight[c]-oldLight[c]),0f,1f);
+    return outColor;
+}
+unittest{
+    KeyRGB p=[.1f,.2f,.3f],b=[1f,1f,1f];
+    assert(swapTransmission(p,b,b,.8f)==p);
+    assert(swapTransmission(p,b,p,1)[0]==0);
+}
+/// Require reciprocal matte matches and improvement over zero motion.
+float strandConfidence(const(ubyte)[] prev,const(ubyte)[] cur,int w,int i,int q){
+    import std.math : abs;
+    import std.algorithm : clamp;
+    enforce(w>=7&&prev.length==cur.length&&cur.length%w==0&&cur.length<int.max&&i>=0&&i<cur.length&&q>=0&&q<cur.length);
+    if(q==i||strandSource(cur,prev,w,q)!=i)return 0;
+    int a=0,b=0;
+    foreach(y;-1..2)foreach(x;-1..2){
+        int j=y*w+x;
+        a+=abs(int(cur[i+j])-prev[i+j]);
+        b+=abs(int(cur[i+j])-prev[q+j]);
+    }
+    return clamp(1-float(b)/max(1,a),0f,1f)*clamp(1-b/450f,0f,1f);
+}
+unittest{
+    ubyte[100] a,b;
+    a[54]=255;b[55]=255;
+    assert(strandConfidence(a,b,10,55,54)==1);
+    assert(strandConfidence(a,b,10,55,55)==0);
+}

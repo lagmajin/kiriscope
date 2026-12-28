@@ -745,8 +745,24 @@ int[] assignMasks(const(byte)[] prev,const(byte)[] cur,int count){
         }
         score[i][j]=total?double(common)/total:0;
     }
+    return matchScores(score,count);
+}
+/// Match a fixed group of visible people to normalized appearance descriptors.
+int[] matchAppearance(const(float)[] gallery,const(float)[] candidates,int count){
+    enforce(count>0&&count<=8&&gallery.length==candidates.length&&gallery.length&&gallery.length%count==0);
+    size_t n=gallery.length/count;
+    double[8][8] score;
+    foreach(i;0..count)foreach(j;0..count)
+        score[i][j]=descriptorCosine(gallery[i*n..i*n+n],candidates[j*n..j*n+n]);
+    return matchScores(score,count);
+}
+unittest{
+    float[] a=[1,0,0,1],b=[0,1,1,0];
+    assert(matchAppearance(a,b,2)==[1,0]);
+}
+private int[] matchScores(double[8][8] score,int count){
     int[8] path,best;
-    double top=-1;
+    double top=-double.max;
     void search(int i,int used,double sum){
         if(i==count){
             if(sum>top){top=sum;best=path;}
@@ -788,4 +804,14 @@ unittest{
     assert(retainMaskReference(m,2,1));
     m[3]=1;
     assert(!retainMaskReference(m,2,1));
+}
+
+/// A common microbatch for preview, complete window and online stride.
+int encoderBatch(int preview,int window,int stride){
+    import std.numeric : gcd;
+    enforce(preview>0&&preview<=window&&stride>0&&stride<=window);
+    return gcd(preview,gcd(window,stride));
+}
+unittest{
+    assert(encoderBatch(4,16,8)==4&&encoderBatch(6,16,8)==2);
 }

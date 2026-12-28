@@ -68,3 +68,4 @@ EXPORT int kiriscope_curve_v1(void *state, Request *r, const Curve *curve) {
   return 1;
 }
 #include "video.cuh"
+#include "parallax.cuh"
