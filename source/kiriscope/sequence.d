@@ -203,3 +203,162 @@ unittest {
     assert(recoverBackground(p,plate,far,3,1,1,0)==1);
     assert(p.rgb[0]==5 && p.rgb[3]==2 && p.rgb[6]==9 && p.valid[1]==0);
 }
+
+/// Integer patch alignment around a predicted location in two gray8 frames.
+/// Costs are mean absolute differences in code values. A missing match has infinite cost.
+struct PatchMatch {
+    int x,y;
+    double error=double.infinity;
+    double alternative=double.infinity;
+}
+
+PatchMatch matchLocal(const(ubyte)[] reference, const(ubyte)[] target,
+                      int width,int height,int x,int y,int px,int py,
+                      int radius=5,int search=4) {
+    enforce(width>0 && height>0 && reference.length==size_t(width)*height &&
+            target.length==reference.length && radius>=0 && radius<=128 &&
+            search>=0 && search<=128,"Invalid patch geometry");
+    PatchMatch result;
+    if(x<radius || x>=width-radius || y<radius || y>=height-radius ||
+       px<0 || px>=width || py<0 || py>=height)return result;
+    int size=2*radius+1;
+    int left=max(radius,px-search),right=cast(int)min(width-radius-1,long(px)+search);
+    int top=max(radius,py-search),bottom=cast(int)min(height-radius-1,long(py)+search);
+    int[] costs;
+    double best=double.infinity;
+    foreach(v;top..bottom+1)foreach(u;left..right+1){
+        int cost;
+        foreach(row;0..size){
+            auto a=size_t(y-radius+row)*width+x-radius;
+            auto b=size_t(v-radius+row)*width+u-radius;
+            foreach(col;0..size){
+                int diff=int(reference[a+col])-target[b+col];
+                cost+=diff<0?-diff:diff;
+            }
+        }
+        costs~=cost;
+        int dx=u-px,dy=v-py;
+        double rank=cost+0.000001*(dx*dx+dy*dy);
+        if(rank<best){
+            best=rank;
+            result.x=u;result.y=v;
+            result.error=cost/double(size*size);
+        }
+    }
+    size_t index;
+    foreach(v;top..bottom+1)foreach(u;left..right+1){
+        auto cost=costs[index++];
+        if(u<result.x-1 || u>result.x+1 || v<result.y-1 || v>result.y+1)
+            result.alternative=min(result.alternative,cost/double(size*size));
+    }
+    return result;
+}
+
+unittest {
+    ubyte[] a=new ubyte[121],b=a.dup;
+    a[5*11+5]=255;b[4*11+7]=255;
+    auto m=matchLocal(a,b,11,11,5,5,5,5,2,3);
+    assert(m.x==7&&m.y==4&&m.error==0&&m.alternative>0);
+    assert(!isFinite(matchLocal(a,b,11,11,0,0,0,0).error));
+}
+
+/// Offline decision for an invisible prediction followed by two visible observations.
+bool confirmReturn(PatchMatch backward, PatchMatch forward, double x, double y,
+                   double nextX, double nextY, bool nextVisible, bool secondVisible) {
+    import std.math : hypot;
+    return nextVisible && secondVisible && backward.error<=32 && forward.error<=32 &&
+        isFinite(backward.alternative) && backward.alternative>=backward.error+3 &&
+        hypot(backward.x-x,backward.y-y)<=3 && hypot(forward.x-nextX,forward.y-nextY)<=1.5;
+}
+
+unittest {
+    auto m=PatchMatch(8,8,4,9);
+    assert(confirmReturn(m,m,8,8,8,8,true,true));
+    assert(!confirmReturn(m,m,8,8,8,8,true,false));
+    assert(!confirmReturn(m,m,0,8,8,8,true,true));
+    m.alternative=5;
+    assert(!confirmReturn(m,m,8,8,8,8,true,true));
+}
+
+/// Refine a registered auxiliary projection per horizontal gap using visible
+/// pixels on its farther side. Keep the input fill if evidence is weak.
+size_t refineGaps(ref ParallaxFrame target, ref const ParallaxFrame aux,
+                  int width, int height, int search=8) {
+    import std.math : abs;
+    enforce(width>0 && height>0 && width<=int.max-256 && height<=int.max-256 &&
+            search>0 && search<=32, "Invalid gap search");
+    foreach(ref p;[target,aux])
+        enforce(p.valid.length==size_t(width)*height && p.rgb.length==3*p.valid.length &&
+                p.fillDepth.length==p.valid.length,"Invalid projection");
+    size_t changed;
+    foreach(y;0..height){
+        size_t row=size_t(y)*width;
+        for(int x=0;x<width;){
+            if(target.valid[row+x]){++x;continue;}
+            int l=x;
+            while(x<width&&!target.valid[row+x])++x;
+            int r=x;
+            if(l==0||r==width)continue;
+            int edge=target.fillDepth[row+l-1]<=target.fillDepth[row+r]?l-1:r;
+            int z=target.fillDepth[row+edge];
+            size_t[] refs;
+            foreach(v;max(0,y-3)..min(height,y+4))
+                foreach(u;max(0,edge-5)..min(width,edge+6)){
+                    auto i=size_t(v)*width+u;
+                    if(target.valid[i]&&abs(int(target.fillDepth[i])-z)<=16)refs~=i;
+                }
+            if(refs.length<15)continue;
+            double best=double.infinity,base=double.infinity;
+            int dx,dy;
+            foreach(v;-search..search+1)foreach(u;-search..search+1){
+                int cost;
+                foreach(i;refs){
+                    int a=cast(int)(i%width)+u,b=cast(int)(i/width)+v;
+                    if(a<0||a>=width||b<0||b>=height){cost+=60;continue;}
+                    auto j=size_t(b)*width+a;
+                    if(!aux.valid[j]||abs(int(aux.fillDepth[j])-z)>24){cost+=60;continue;}
+                    foreach(c;0..3)cost+=min(40,abs(int(target.rgb[3*i+c])-aux.rgb[3*j+c]));
+                }
+                double score=cost/(3.*refs.length)+.25*(abs(u)+abs(v));
+                if(!u&&!v)base=score;
+                if(score<best){best=score;dx=u;dy=v;}
+            }
+            if(best>12||best+2>=base)continue;
+            foreach(u;l..r){
+                int a=u+dx,b=y+dy;
+                if(a<0||a>=width||b<0||b>=height)continue;
+                auto i=row+u,j=size_t(b)*width+a;
+                if(!aux.valid[j]||abs(int(aux.fillDepth[j])-z)>16)continue;
+                target.rgb[3*i..3*i+3]=aux.rgb[3*j..3*j+3];
+                ++changed;
+            }
+        }
+    }
+    return changed;
+}
+
+unittest {
+    // Two independently moving textured strips need opposite residual shifts.
+    enum width=48,height=24;
+    auto depth=new ubyte[width*height];
+    auto rgb=new ubyte[3*depth.length];
+    auto moved=rgb.dup;
+    foreach(y;0..height)foreach(x;0..width){
+        int i=y*width+x;
+        ubyte code=cast(ubyte)((x*71+y*19+x*y*13)%251);
+        rgb[3*i..3*i+3]=code;
+        int j=x+(y<12?3:-3);
+        if(j>=0&&j<width)moved[3*(y*width+j)..3*(y*width+j)+3]=code;
+    }
+    auto a=parallaxRGB(rgb,depth,width,height,0);
+    auto b=parallaxRGB(moved,depth,width,height,0);
+    foreach(y;[5,18])foreach(x;22..25){
+        int i=y*width+x;
+        a.valid[i]=0;a.rgb[3*i..3*i+3]=0;
+    }
+    assert(refineGaps(a,b,width,height)==6);
+    assert(a.rgb==rgb);
+    assert(a.valid[5*width+22]==0);
+    auto stable=parallaxRGB(rgb,depth,width,height,0);
+    assert(!refineGaps(stable,b,width,height));
+}
