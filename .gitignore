@@ -1,0 +1,5 @@
+.dub/
+*.a
+*.o
+/kiriscope-test-library
+/edges

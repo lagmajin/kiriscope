@@ -1,0 +1,6 @@
+{
+  "name": "kiriscope",
+  "description": "Image processing in D without OpenCV",
+  "targetType": "library",
+  "libs": ["png16"]
+}
