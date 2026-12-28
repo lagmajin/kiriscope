@@ -465,3 +465,18 @@ unittest {
     assert(clampGapFlicker(rgb,a,b,mask,mask,mask)==1);
     assert(rgb==[3,3,3,80,80,80]);
 }
+
+// Normalized depths, with motion consistency checked by the caller.
+float adaptiveDepth(float current, float history, float localRange) pure nothrow @safe @nogc
+{
+    import std.math : abs;
+    if (abs(current - history) >= .08f) return current;
+    float weight = .75f / (1 + 24 * localRange);
+    return current + weight * (history - current);
+}
+
+unittest
+{
+    assert(adaptiveDepth(.5f, .7f, 0) == .5f);
+    assert(adaptiveDepth(.5f, .55f, .2f) < adaptiveDepth(.5f, .55f, 0));
+}

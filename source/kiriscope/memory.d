@@ -143,3 +143,16 @@ unittest {
     assert(!verifyGap(image,image,15,15,8,7,8,7,.5));
     assert(verifyGap(image,image,15,15,8,7,8,7,.8));
 }
+
+/// Filter a visible observation only when its successor is available.
+bool confirmAfterGap(int gap, bool nextVisible, double similarity, double threshold) pure nothrow @safe @nogc
+{
+    return gap < 5 || nextVisible || similarity >= threshold;
+}
+
+unittest {
+    assert(confirmAfterGap(4,false,-1,.7));
+    assert(confirmAfterGap(5,true,-1,.7));
+    assert(!confirmAfterGap(5,false,.69,.7));
+    assert(confirmAfterGap(5,false,.7,.7));
+}

@@ -3,6 +3,7 @@ module kiriscope;
 public import kiriscope.tracking;
 public import kiriscope.sequence;
 public import kiriscope.memory;
+public import kiriscope.keying;
 public import kiriscope.maskarchive;
 
 import std.algorithm : min, max, clamp;
