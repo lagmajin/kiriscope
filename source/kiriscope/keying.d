@@ -1488,3 +1488,40 @@ unittest{
     assert(costs.fit(0).shifts[1]==-3);
     assert(costs.fit(2).shifts[1]==0);
 }
+
+/// Describe clip activity from input masks only. Feed the opening frames.
+struct StrandProfile {
+    double motion=0,soft=0;
+    long count;
+    void observe(float alpha,float delta){
+        motion+=delta;
+        soft+=alpha>.05f&&alpha<.95f;
+        count++;
+    }
+    double affinity(const ref StrandProfile other)const{
+        import std.math : abs;
+        enforce(count>0&&other.count>0);
+        double d=100*abs(motion/count-other.motion/other.count)+
+            10*abs(soft/count-other.soft/other.count);
+        return 1/((.2+d)*(.2+d));
+    }
+    /// Loss rows contain validation errors relative to the uncorrected model.
+    size_t select(const(StrandProfile)[] profiles,const(double[])[] losses)const{
+        enforce(profiles.length&&profiles.length==losses.length&&losses[0].length);
+        auto sum=new double[losses[0].length];sum[]=0;
+        foreach(i,ref p;profiles){
+            enforce(losses[i].length==sum.length);
+            double w=affinity(p);
+            foreach(j,v;losses[i])sum[j]+=w*v;
+        }
+        size_t best;
+        foreach(j,x;sum)if(x<sum[best])best=j;
+        return best;
+    }
+}
+unittest{
+    StrandProfile a,b;
+    a.observe(.5f,.1f);b.observe(0,0);
+    assert(a.select([a,b],[[1.,0.],[0.,1.]])==1);
+    assert(b.select([a,b],[[1.,0.],[0.,1.]])==0);
+}

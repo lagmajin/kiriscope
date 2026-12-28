@@ -950,6 +950,7 @@ struct ReturnBank {
     int horizon=75;
     double minimumSimilarity=.8;
     double minimumMargin=0;
+    size_t primaryLength=0;
     double runnerUp=double.nan;
     double acceptedSimilarity=double.nan;
     private void expire(int frame){
@@ -978,8 +979,14 @@ struct ReturnBank {
             if(frame<=r.frame||abs(now.y-r.obs.y)>.65f*r.obs.height||
                abs(now.height-r.obs.height)>.35f*r.obs.height)continue;
             double similarity(const(float)[] v){
-                double sum=descriptorCosine(v,r.obs.embedding);
-                foreach(sample;r.samples)sum+=descriptorCosine(v,sample);
+                double compare(const(float)[] other){
+                    double score=descriptorCosine(v,other);
+                    if(!primaryLength)return score;
+                    enforce(primaryLength<=v.length);
+                    return min(score,descriptorCosine(v[0..primaryLength],other[0..primaryLength]));
+                }
+                double sum=compare(r.obs.embedding);
+                foreach(sample;r.samples)sum+=compare(sample);
                 return sum/(1+r.samples.length);
             }
             double score=similarity(now.embedding);
@@ -1037,4 +1044,27 @@ unittest{
     bank.leave(2,2,p,[[1f,0f]]);
     auto q=p;q.x=14;
     assert(bank.enter(8,p,q)==0&&bank.runnerUp==1);
+}
+
+/// Concatenate two normalized descriptors. Squared scales are cosine weights.
+float[] appearancePair(const(float)[] deep,const(float)[] color,float colorWeight){
+    import std.math : sqrt;
+    enforce(deep.length&&color.length&&colorWeight>=0&&colorWeight<=1);
+    auto outp=new float[deep.length+color.length];
+    void add(const(float)[] values,float[] dest,float weight){
+        double energy=0;
+        foreach(x;values)energy+=double(x)*x;
+        enforce(energy>0&&isFinite(energy));
+        auto scale=sqrt(weight/energy);
+        foreach(i,x;values)dest[i]=cast(float)(scale*x);
+    }
+    add(deep,outp[0..deep.length],1-colorWeight);
+    add(color,outp[deep.length..$],colorWeight);
+    return outp;
+}
+unittest{
+    import std.math : abs;
+    auto a=appearancePair([1f,0f],[2f,0f],.2f);
+    auto b=appearancePair([1f,0f],[0f,3f],.2f);
+    assert(abs(descriptorCosine(a,b)-.8)<1e-5);
 }
