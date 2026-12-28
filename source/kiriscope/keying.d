@@ -109,3 +109,34 @@ unittest {
     assert(robustOpacity([1,1,1],plates)==0);
     assert(robustOpacity([.5f,.5f,.5f],plates)==.5f);
 }
+
+struct PlateOffset { int x,y; }
+
+/// Match a rectangle in packed RGB8. Ties prefer the smallest displacement.
+PlateOffset matchPlate(const(ubyte)[] current,const(ubyte)[] reference,int width,
+    int x,int y,int w,int h,int radius,int step=1){
+    import std.math : abs;
+    enforce(width>0&&current.length==reference.length&&current.length<=int.max&&
+        current.length%(3L*width)==0&&radius>=0&&step>0&&w>0&&h>0&&
+        x>=radius&&y>=radius&&long(x)+w+radius<=width&&
+        long(y)+h+radius<=current.length/(3L*width),"Invalid search area");
+    PlateOffset best;
+    long cost=long.max;
+    foreach(dy;-radius..radius+1)foreach(dx;-radius..radius+1){
+        long sum=0;
+        for(long v=y;v<y+h;v+=step)for(long u=x;u<x+w;u+=step){
+            auto i=3*(v*width+u),j=i+3L*(dy*width+dx);
+            foreach(c;0..3)sum+=abs(int(current[i+c])-reference[j+c]);
+        }
+        if(sum<cost||(sum==cost&&abs(dx)+abs(dy)<abs(best.x)+abs(best.y))){
+            cost=sum;best=PlateOffset(dx,dy);
+        }
+    }
+    return best;
+}
+unittest {
+    ubyte[75] a,b;
+    assert(matchPlate(a,b,5,1,1,3,3,1)==PlateOffset());
+    a[36]=255;b[39]=255;
+    assert(matchPlate(a,b,5,1,1,3,3,1)==PlateOffset(1,0));
+}

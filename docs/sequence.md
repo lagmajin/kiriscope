@@ -76,3 +76,9 @@ assert(restored == doc);
 - resetDepth(current, history, localRange) は幅0.08以上の深度境界で差が0.01以上なら履歴を切り、他は boundaryDepth に従う。位置合わせと信頼度判定は呼び出し側で行う。
 - robustOpacity(pixel, plates) は候補背景ごとのα下限の最小値。正しい背景を含む範囲だけを渡す。1画素のずれなら3×3を例に、max(推定α, 下限−0.02) とする。0.02は実験値。
 - relativeReid(local, recent, initial, gain) は基準スコアに gain×(直近の類似度−初期の類似度) を加え、±1に収める。既定の係数は0.25。採用判断としきい値の校正は呼び出し側で行う。
+
+## 動き補償と背景の位置合わせ
+
+- matchPlate(current, reference, width, x, y, w, h, radius, step) は同寸の密なRGB8画像を受け取り、現在の矩形に対する参照画像の整数変位を返す。参照位置は現在位置に戻り値を加算する。矩形の四方に radius 分の余白が必要。step は矩形内の標本間隔。RGB絶対差の和が同じなら移動量の小さい方を優先する。平坦部、回転、大きな前景に注意。キーの履歴には参照位置のRGBと処理済みαを stableKey に渡す。
+- balancedDepth(current, history, localRange, cutoff) は深度境界での履歴棄却しきい値を選択できる。正規化深度、位置合わせ済み履歴、3×3の最大最小差を使用。既定値0.016は実験値。呼び出し側で不整合な履歴を除外する。
+- cropConsensus(local, portrait, square, weight) は局所特徴と、縦長・正方形の2領域の類似度平均を混合する。既定の領域平均の重みは0.25。モデルの推論と採用しきい値の調整は呼び出し側で行う。

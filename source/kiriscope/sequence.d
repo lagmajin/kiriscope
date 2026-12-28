@@ -514,3 +514,23 @@ unittest {
     assert(relativeReid(.9,1,0)==1);
     assert(relativeReid(.8,.4,.6)<.8);
 }
+
+/// Small residuals get strong history, large discontinuities reset.
+float balancedDepth(float current,float history,float localRange,float cutoff=.016f) pure nothrow @safe @nogc {
+    import std.math : abs;
+    if(localRange>=.08f&&abs(current-history)>=cutoff)return current;
+    return boundaryDepth(current,history,localRange);
+}
+unittest {
+    assert(balancedDepth(.5f,.512f,.1f)>.5f);
+    assert(balancedDepth(.5f,.52f,.1f)==.5f);
+}
+
+/// Mix local similarity with the average of two appearance crops.
+double cropConsensus(double local,double portrait,double square,double weight=.25){
+    enforce(portrait>=-1&&portrait<=1&&square>=-1&&square<=1,"Invalid crop similarity");
+    return reidConsensus(local,local,(portrait+square)*.5,weight);
+}
+unittest {
+    assert(cropConsensus(1,.25,.75)==.875);
+}
