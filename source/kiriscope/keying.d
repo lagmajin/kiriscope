@@ -1505,6 +1505,14 @@ struct StrandProfile {
             10*abs(soft/count-other.soft/other.count);
         return 1/((.2+d)*(.2+d));
     }
+    /// Return -1 when the validation advantage does not exceed the margin.
+    int selectOrSkip(const(StrandProfile)[] profiles,const(double[])[] losses,double margin=0)const{
+        enforce(margin>=0);
+        auto best=select(profiles,losses);
+        double sum=0;
+        foreach(i,ref p;profiles)sum+=affinity(p)*(losses[i][best]+margin);
+        return sum<0?cast(int)best:-1;
+    }
     /// Loss rows contain validation errors relative to the uncorrected model.
     size_t select(const(StrandProfile)[] profiles,const(double[])[] losses)const{
         enforce(profiles.length&&profiles.length==losses.length&&losses[0].length);
@@ -1524,4 +1532,18 @@ unittest{
     a.observe(.5f,.1f);b.observe(0,0);
     assert(a.select([a,b],[[1.,0.],[0.,1.]])==1);
     assert(b.select([a,b],[[1.,0.],[0.,1.]])==0);
+    assert(a.selectOrSkip([a],[[0.,1.]])==-1);
+    assert(a.selectOrSkip([a],[[-.01,1.]])==0);
+    assert(a.selectOrSkip([a],[[-.01,1.]],.02)==-1);
+}
+
+/// Use a second model only inside a supported region.
+ubyte[] glassUnion(const(float)[] original,const(float)[] extra,const(ubyte)[] support){
+    enforce(original.length==extra.length&&original.length==support.length);
+    auto output=new ubyte[original.length];
+    foreach(i,ref p;output)p=cast(ubyte)(support[i]&&(original[i]>=0||extra[i]>=0));
+    return output;
+}
+unittest{
+    assert(glassUnion([1f,-1f,1f],[-1f,1f,1f],[ubyte(1),1,0])==[1,1,0]);
 }

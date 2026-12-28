@@ -321,3 +321,13 @@ CudaFollowStream.kernel に kiriAdaptiveStream を設定し、初回は [x,y,1,0
 appearancePair はOSNetの特徴と色ヒストグラムを別々に正規化し、指定した重みでコサイン類似度を混合できるよう連結する。ReturnBank.primaryLength に元の特徴の次元（例 512）を設定すると、各参照の類似度は元特徴のみの値を上限とする。色が似ているだけで評価が上がるのを防ぐ。既定0は連結特徴の値をそのまま使う。
 
 StrandProfile.observe には推定αとマスク変化の絶対値を渡す。select は各検証素材の特徴と候補ごとの損失を受け、似た素材の損失を重視して候補番号を返す。Labでは冒頭8枚を集計し、選んだ係数を StrandCosts.fit に渡した。評価対象の正解値を選択に使わない。先頭から補正する場合は8枚分の待ち時間がある。
+
+## 遮蔽時の予測、透明物体、人物特徴、補正の見送り
+
+CudaFollowStream.kernel に kiriPredictStream、kiriSearchStream、kiriWeightedSearchStream を指定できる。初期入力と出力形式は kiriAdaptiveStream と同じ。可視中の移動量を直近速度と等分に混ぜ、非可視中は速度を毎回3/4に減衰させる。初期点用の行の未使用2成分を1/16画素単位の速度に使い、探索中心は整数に丸める。非可視時の探索半径は順に15、24、24。最後の方式だけ距離15を超える候補に追加の費用を課す。状態を使い回す前に close する。
+
+glassUnion は同じ寸法で同じ向きの新旧CNNのロジットと輪郭候補を受け取る。候補内で片方でも0以上なら採用する。両モデルの推論費用と誤検出が増え得る。
+
+IdentityMemory はトラックごとに作り、observe(frame, observation) に端からの距離、身長、検出信頼度、外見特徴を渡す。信頼度、端からの距離、過去特徴との整合性、鮮度で5件を選ぶ。keepRecent は0〜4で最新の指定件数の除外を防ぐ。references は参照配列を返す。照合側で内容を変更しない。終了時はトラックごと解放する。
+
+StrandProfile.selectOrSkip は補正前を0とした相対損失で候補を比較する。期待改善が margin を超えなければ−1を返す。この場合は入力αを維持する。0.001は0.1%の相対改善を要求する設定。

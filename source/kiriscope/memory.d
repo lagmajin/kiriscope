@@ -1068,3 +1068,41 @@ unittest{
     auto b=appearancePair([1f,0f],[0f,3f],.2f);
     assert(abs(descriptorCosine(a,b)-.8)<1e-5);
 }
+
+/// Keep five recent, reliable observations for one track. X is distance to the edge.
+struct IdentityMemory {
+    private struct Entry {float[] feature;double quality;int frame;}
+    private Entry[] items;
+    int keepRecent;
+    void observe(int frame,PersonObservation p){
+        enforce(p.height>0&&p.embedding.length&&isFinite(p.confidence));
+        double agreement=0;
+        foreach(ref item;items){
+            enforce(frame>=item.frame&&p.embedding.length==item.feature.length);
+            agreement+=descriptorCosine(p.embedding,item.feature);
+        }
+        if(items.length)agreement/=items.length;
+        double quality=.5*p.confidence+.3*min(1.,max(0.,p.x/(.35*p.height)))+.2*agreement;
+        items~=Entry(p.embedding.dup,quality,frame);
+        if(items.length>5){
+            size_t drop;
+            enforce(keepRecent>=0&&keepRecent<5);
+            foreach(i,item;items[0..$-keepRecent])
+                if(item.quality+.018*item.frame<items[drop].quality+.018*items[drop].frame)drop=i;
+            items[drop..$-1]=items[drop+1..$].dup;
+            items.length--;
+        }
+    }
+    float[][] references(){
+        float[][] result;
+        foreach(item;items)result~=item.feature;
+        return result;
+    }
+}
+unittest{
+    IdentityMemory m;
+    foreach(i;0..5)m.observe(i,PersonObservation(40,40,60,.99f,[1f,0f]));
+    m.observe(5,PersonObservation(0,40,60,.3f,[0f,1f]));
+    auto refs=m.references();
+    assert(refs.length==5&&refs[$-1][0]==1);
+}

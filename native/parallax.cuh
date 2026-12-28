@@ -254,9 +254,10 @@ __global__ void anchoredPatch(const unsigned char* ref,const unsigned char* prev
     }
 }
 __global__ void adaptivePatch(const unsigned char* ref,const unsigned char* prev,
-        const unsigned char* cur,int w,int h,int4* rows,unsigned char* memory,bool init){
+        const unsigned char* cur,int w,int h,int4* rows,unsigned char* memory,bool init,int mode){
     int k=blockIdx.x,t=threadIdx.x;
     auto p=rows[k],seed=rows[k+gridDim.x];
+    __syncthreads();
     auto inside=[=](int x,int y){return x>=3&&x<w-3&&y>=3&&y<h-3;};
     if(!inside(seed.x,seed.y)){
         if(!t)rows[k]=make_int4(p.x,p.y,0,2940);
@@ -264,17 +265,23 @@ __global__ void adaptivePatch(const unsigned char* ref,const unsigned char* prev
     }
     auto patch=memory+size_t(k)*49;
     if(init){
+        if(!t)rows[k+gridDim.x]=make_int4(seed.x,seed.y,0,0);
         if(t<49)patch[t]=ref[(seed.y+t/7-3)*w+seed.x+t%7-3];
         return;
     }
-    int span=p.z?15:31;
+    int span=p.z?15:(mode>=5?49:31);
+    int cx=p.x,cy=p.y;
+    if(!p.z&&mode>=4){
+        cx=max(3,min(w-4,p.x+__float2int_rn(seed.z/16.f)));
+        cy=max(3,min(h-4,p.y+__float2int_rn(seed.w/16.f)));
+    }
     __shared__ int best;
     if(!t)best=INT_MAX;
     __syncthreads();
     int local=INT_MAX;
     for(int j=t;j<span*span;j+=blockDim.x){
         int dx=j%span-span/2,dy=j/span-span/2;
-        int x=p.x+dx,y=p.y+dy;
+        int x=cx+dx,y=cy+dy;
         if(!inside(x,y))continue;
         int recent=0,first=0,learned=0;
         for(int b=-3;b<=3;b++)for(int a=-3;a<=3;a++){
@@ -285,12 +292,13 @@ __global__ void adaptivePatch(const unsigned char* ref,const unsigned char* prev
         }
         int cost=p.z?recent+min(learned,1100)/5+6*(abs(dx)+abs(dy)):
             min(first,learned)+3*(abs(dx)+abs(dy));
-        local=min(local,cost*1024+j);
+        if(!p.z&&mode==6)cost+=12*max(0,max(abs(dx),abs(dy))-15);
+        local=min(local,cost*4096+j);
     }
     atomicMin(&best,local);
     __syncthreads();
     if(!t){
-        int x=p.x+best%1024%span-span/2,y=p.y+best%1024/span-span/2;
+        int x=cx+best%4096%span-span/2,y=cy+best%4096/span-span/2;
         int recent=0,learned=0,first=0;
         for(int i=0;i<49;i++){
             int a=i%7-3,b=i/7-3,v=cur[(y+b)*w+x+a];
@@ -301,7 +309,12 @@ __global__ void adaptivePatch(const unsigned char* ref,const unsigned char* prev
         bool ok=min(first,learned)<=49*(p.z?24:19)||(p.z&&recent<=49*18);
         if(ok&&p.z&&recent<49*10&&learned<49*20)
             for(int i=0;i<49;i++)patch[i]=(3*patch[i]+cur[(y+i/7-3)*w+x+i%7-3]+2)/4;
-        rows[k]=make_int4(ok?x:p.x,ok?y:p.y,int(ok),learned);
+        if(mode>=4){
+            int vx=ok&&p.z?(seed.z+16*(x-p.x))/2:seed.z*3/4;
+            int vy=ok&&p.z?(seed.w+16*(y-p.y))/2:seed.w*3/4;
+            rows[k+gridDim.x]=make_int4(seed.x,seed.y,vx,vy);
+        }
+        rows[k]=make_int4(ok?x:cx,ok?y:cy,int(ok),learned);
     }
 }
 static int anchorImpl(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count,int mode){
@@ -318,11 +331,11 @@ static int anchorImpl(PatchRing** state,const unsigned char* pixels,int w,int h,
             *state=new PatchRing();
             auto& r=**state;
             r.width=w;r.height=h;r.count=count;
-            r.adaptive=mode==3;
-            r.storage.reserve(3*n+2*s+(mode==3?size_t(count)*49:0));
+            r.adaptive=mode>=3;
+            r.storage.reserve(3*n+2*s+(mode>=3?size_t(count)*49:0));
         }
         auto& r=**state;
-        if(r.width!=w||r.height!=h||r.count!=count||r.adaptive!=(mode==3))return -1;
+        if(r.width!=w||r.height!=h||r.count!=count||r.adaptive!=(mode>=3))return -1;
         auto q=static_cast<int4*>(r.storage.ptr);
         auto ref=reinterpret_cast<unsigned char*>(q+2*count);
         auto prev=r.next?ref+n:ref+2*n;
@@ -333,13 +346,13 @@ static int anchorImpl(PatchRing** state,const unsigned char* pixels,int w,int h,
             check(cudaMemcpy(q,rows,s,cudaMemcpyHostToDevice));
             check(cudaMemcpy(q+count,q,s,cudaMemcpyDeviceToDevice));
             check(cudaMemcpy(ref,cur,n,cudaMemcpyDeviceToDevice));
-            if(mode==3){
-                adaptivePatch<<<count,256>>>(ref,prev,cur,w,h,q,ref+3*n,true);
+            if(mode>=3){
+                adaptivePatch<<<count,256>>>(ref,prev,cur,w,h,q,ref+3*n,true,mode);
                 check(cudaGetLastError());
             }
             return 0;
         }
-        if(mode==3)adaptivePatch<<<count,256>>>(ref,prev,cur,w,h,q,ref+3*n,false);
+        if(mode>=3)adaptivePatch<<<count,256>>>(ref,prev,cur,w,h,q,ref+3*n,false,mode);
         else anchoredPatch<<<count,(mode==2?225:81)>>>(ref,prev,cur,w,h,q,mode);
         check(cudaGetLastError());
         if(rows)check(cudaMemcpy(rows,q,s,cudaMemcpyDeviceToHost));
@@ -360,4 +373,15 @@ EXPORT int kiriWideAnchorStream(PatchRing** state,const unsigned char* pixels,in
 
 EXPORT int kiriAdaptiveStream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
     return anchorImpl(state,pixels,w,h,rows,count,3);
+}
+
+EXPORT int kiriPredictStream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+    return anchorImpl(state,pixels,w,h,rows,count,4);
+}
+EXPORT int kiriSearchStream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+    return anchorImpl(state,pixels,w,h,rows,count,5);
+}
+
+EXPORT int kiriWeightedSearchStream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+    return anchorImpl(state,pixels,w,h,rows,count,6);
 }
