@@ -22,7 +22,7 @@ sudo apt install g++ libvulkan-dev mesa-vulkan-drivers glslang-tools spirv-tools
 ./tests/check.sh hlsl
 ```
 
-テストは1×1、17×19、256×19のグレーとRGBで、gray、threshold、edges、gray→edges→thresholdの4通りをCPU版と比較します。ビルドのみなら `./build-vulkan.sh glsl` または `./build-vulkan.sh hlsl` を実行します。生成物は `build/libkiri_vk.so` です。Vulkan版は16×16スレッドのグループとホスト可視かつコヒーレントなストレージバッファを使用します。
+テストは1×1、17×19、256×19のグレーとRGBで、gray、threshold、edges、gray→edges→thresholdとthreshold→edgesの5通りをCPU版と比較します。ビルドのみなら `./build-vulkan.sh glsl` または `./build-vulkan.sh hlsl` を実行します。生成物は `build/libkiri_vk.so` です。Vulkan版は16×16スレッドのグループとデバイスローカルなストレージバッファ、転送用のホスト可視バッファを使用します。
 
 Windowsではx64 Native Tools Command PromptでDXCをPATHに追加して `build-dx12.cmd` を実行します。生成物は `build/kiri_dx12.dll` です。Shader Model 6.0対応デバイスを使用してください。D側のテストはLDCとlibpng16のインポートライブラリが利用できる状態で実行します。
 
@@ -39,14 +39,19 @@ nvcc -std=c++17 -shared -Xcompiler -fPIC native/cuda.cu -o build/libkiri_cuda.so
 build/check cuda build/libkiri_cuda.so
 ```
 
-## データと実行契約
+## グラフの実行と寿命
 
-- Contextは単一スレッド用です。close後の実行は禁止します。uploadは入力画像をホスト上で複製します。downloadのたびに処理を実行し、独立したグレースケールのImageを返します。処理列は分岐・再実行できます。
-- gray、edges、thresholdの順で、各演算は省略可能です。最低1演算を指定してください。edgesとthresholdは暗黙にグレースケール化します。二値化後のSobelや同じフィルタの重複など、融合できない処理は例外になります。
-- GPU版は1画素1個のuint32を用い、RGBを0x00BBGGRRに格納します。グレーは3成分に同じ値を入れます。出力は下位8ビットです。各辺の上限は1,048,560画素、総画素数は33,554,432までです。デバイスのメモリ制限も適用されます。
-- shaders/filter.incで全GPU版の画素計算を共有します。Sobelは画像端を複製し、勾配の大きさを四捨五入して255で飽和させます。しきい値と同じ値は黒です。256は二値化なしを示す内部値です。
-- 各GPU版は1回のカーネル起動で処理列を実行します。VulkanとDirectX 12は現在、downloadごとにデバイスとパイプラインを作成します。フレーム間のバッファ再利用やGPU常駐は未実装です。小さな画像や繰り返し実行では初期化・転送コストに注意してください。
+内部ABIはv2です。旧版のGPUライブラリは再ビルドしてください。Contextは単一スレッドで使用し、必ずcloseしてください。VulkanとDirectX 12ではデバイス・キュー・計算パイプラインを、CUDAではストリームをContextごとに保持します。
 
-## 次の拡張
+1. uploadは入力をデバイスへコピーします。元のImageを後から書き換えても処理結果は変わりません。
+2. gray、edges、thresholdは新しいノードを返します。任意の順で繰り返せます。複数の出力を同じノードから作る場合、実行前に分岐を組み立てると共通部分を再利用できます。
+3. executeはまだ計算していない部分だけを実行します。gray→edges→thresholdなど融合可能な区間を1回のカーネルで処理し、分岐点と実行対象を保存します。融合で省略した中間結果を後で要求すると、その部分は再計算します。
+4. downloadは必要ならexecuteを行い、指定した演算結果だけを独立したグレースケールのImageにコピーします。各転送・カーネルは同期的です。非同期の一括投入には未対応です。
+5. フレーム終了時のresetは全ノードを無効にし、全画像バッファをプールに戻します。次回は十分な容量を持つ最小の空きバッファを選びます。resetまで保持するので、長時間のループでは毎フレーム呼んでください。D側で古いPipelineを保持しているとCPUメモリは参照が切れるまで残ります。
+6. trimは空き画像バッファを解放します。転送用バッファは最大サイズで保持し、closeでデバイスとともに解放します。
 
-デバイスとパイプラインをContext単位で再利用できるようにし、複数パス間の同期と一時バッファ管理を追加します。次にガウシアンぼかし、リサイズ、大津の二値化をGPU対応させます。実機で転送込みの時間とカーネル時間を分けて測定するまでは、高速化の程度は未確定です。
+ctx.statsはContext作成からの画像バッファ確保回数、再利用回数、アップロード、ディスパッチ、ダウンロードの累計と、現在の画像バッファ容量（reservedBytes）を返します。ドライバのアライメントや転送用領域は含みません。tests/compute.dでは50フレームの2分岐で、初回に4本確保し、その後は再利用することを確認します。
+
+## 画素の契約
+
+デバイスではRGBを0x00BBGGRRに格納し、グレーは3成分に同じ値を複製します。1画素4バイト、各辺の上限は1,048,560画素、総画素数の上限は33,554,432です。ハードウェアによってはさらに制限があります。shaders/filter.incでGPUの画素計算を共有します。Sobelは画像端を複製し、勾配の大きさを四捨五入して255で飽和させます。しきい値と同じ値は黒です。

@@ -61,3 +61,32 @@ void main() {
 ```
 
 CPUのみで試す場合は `Context.open(Backend.cpu)` を使えます。GPU版では上記3演算を1回のカーネルで処理します。ぼかし、リサイズ、大津の二値化は現在CPUのImage APIで利用できます。
+
+### GPUのメモリ再利用と分岐
+
+```d
+auto common = ctx.upload(image).gray().edges();
+auto low = common.threshold(30);
+auto high = common.threshold(150);
+low.execute();                       // 共通部分とlowをデバイスに保存
+auto mask = high.download();         // 共通部分を再利用
+auto other = low.download();         // 再計算せずに取得
+ctx.reset();                         // 次フレーム用に全バッファを返却
+```
+
+Contextはフレーム間で使い回してください。reset後の古いノードは無効です。空き領域を解放するには `ctx.trim()` を呼びます。GPUプラグインは内部ABI v2に更新したため再ビルドが必要です。
+
+### C / C++から使う（Linux）
+
+[公開ヘッダー](include/kiriscope.h) と [呼び出し例](tests/capi.c) はC11とC++17で共通です。LDCの共有ランタイムとlibpng16を利用します。
+
+```sh
+./build-c.sh
+cc -Iinclude tests/capi.c -Lbuild -lkiriscope -o build/demo
+LD_LIBRARY_PATH="$PWD/build:$LD_LIBRARY_PATH" build/demo
+./tests/check-c.sh                     # CPUでCとC++をテスト
+./build-vulkan.sh glsl
+./tests/check-c.sh build/libkiri_vk.so # Vulkanで両方をテスト
+```
+
+同じスレッドで最初にks_init、最後にks_shutdownを1回ずつ呼びます。ks_openで取得したContextはks_closeで解放してください。ノードIDは作成元のContextでのみ有効です。入出力は行末の余白なしの8ビット配列で、呼び出し側が管理します。失敗時は戻り値が非ゼロとなり、ks_errorで直近の例外メッセージを参照できます。

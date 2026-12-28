@@ -19,5 +19,5 @@ FN uint filterPixel(int x, int y) {
     } else {
         v = intensity(x,y);
     }
-    return level == 256u ? uint(v) : (uint(v) > level ? 255u : 0u);
+    return (level == 256u ? uint(v) : (uint(v) > level ? 255u : 0u)) * 65793u;
 }

@@ -23,14 +23,27 @@ struct Buffer {
   explicit Buffer(size_t bytes) { check(cudaMalloc(&ptr, bytes)); }
   ~Buffer() { cudaFree(ptr); }
 };
-EXPORT int kiriscope_v1_cuda(ARGS) try {
-  size_t bytes = size_t(w) * h * 4;
-  Buffer src(bytes), dst(bytes);
-  check(cudaMemcpy(src.ptr, input, bytes, cudaMemcpyHostToDevice));
-  Filter f{src.ptr, w, h, sobel, level};
-  apply<<<dim3((w + 15) / 16, (h + 15) / 16), dim3(16, 16)>>>(f, dst.ptr);
-  check(cudaGetLastError());
-  check(cudaMemcpy(output, dst.ptr, bytes, cudaMemcpyDeviceToHost));
-  return 0;
+struct Device {
+  using Storage = Buffer;
+  cudaStream_t stream;
+  Device() { check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking)); }
+  ~Device() { cudaStreamDestroy(stream); }
+  Storage *allocate(size_t n) { return new Buffer(n); }
+  void upload(Buffer &b, Request &r) {
+    check(cudaMemcpy(b.ptr, r.host, r.bytes(), cudaMemcpyHostToDevice));
+    check(cudaStreamSynchronize(nullptr));
+  }
+  void download(Buffer &a, Request &r) {
+    check(cudaMemcpy(r.host, a.ptr, r.bytes(), cudaMemcpyDeviceToHost));
+  }
+  void dispatch(Buffer &a, Buffer &b, Request &r) {
+    Filter f{a.ptr, r.w, r.h, r.sobel, r.level};
+    apply<<<dim3((r.w + 15) / 16, (r.h + 15) / 16), dim3(16, 16), 0, stream>>>(
+        f, b.ptr);
+    check(cudaGetLastError());
+    check(cudaStreamSynchronize(stream));
+  }
+};
+EXPORT int kiriscope_v2_cuda(void **state, Request *r) {
+  return invoke<Device>(state, r);
 }
-FAIL_HANDLER
