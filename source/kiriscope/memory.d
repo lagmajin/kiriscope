@@ -156,3 +156,20 @@ unittest {
     assert(!confirmAfterGap(5,false,.69,.7));
     assert(confirmAfterGap(5,false,.7,.7));
 }
+
+/// Require evidence from the same stored view on two consecutive frames.
+double pairedScore(ref const ViewMemory memory,const(float)[] first,const(float)[] second){
+    if(!first.length||!second.length)return -1;
+    double best=-1;
+    foreach(v;memory.slots[0..memory.used])
+        best=max(best,min(descriptorCosine(v,first),descriptorCosine(v,second)));
+    return best;
+}
+unittest {
+    ViewMemory m;
+    float[] a=[1f,0],b=[0f,1];
+    m.remember(0,a);m.remember(4,b);
+    assert(pairedScore(m,a,b)==0);
+    assert(pairedScore(m,a,a)==1);
+    assert(pairedScore(m,a,null)==-1);
+}

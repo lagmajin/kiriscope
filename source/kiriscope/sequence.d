@@ -480,3 +480,14 @@ unittest
     assert(adaptiveDepth(.5f, .7f, 0) == .5f);
     assert(adaptiveDepth(.5f, .55f, .2f) < adaptiveDepth(.5f, .55f, 0));
 }
+
+/// Use stronger history for small residuals only. Caller rejects unreliable warps.
+float boundaryDepth(float current,float history,float localRange) pure nothrow @safe @nogc {
+    import std.math : abs;
+    if(abs(current-history)<.025f)return current+.7f*(history-current);
+    return adaptiveDepth(current,history,localRange);
+}
+unittest {
+    assert(boundaryDepth(.5f,.51f,.5f)>adaptiveDepth(.5f,.51f,.5f));
+    assert(boundaryDepth(.5f,.65f,.5f)==.5f);
+}

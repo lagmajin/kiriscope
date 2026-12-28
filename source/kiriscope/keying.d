@@ -53,3 +53,33 @@ unittest {
     assert(projectAlpha(.6f,high,0,low,1,low)==.6f);
     assert(projectAlpha(0,high,0,low,1,high)==0);
 }
+
+/// Screen ranging from green to cyan. Distances are normalized RGB differences.
+float cyanGreenAlpha(KeyRGB pixel, float low=.05f, float high=.25f){
+    enforce(0<=low&&low<high&&high<=1,"Invalid key ramp");
+    foreach(v;pixel)enforce(v>=0&&v<=1,"Invalid pixel");
+    float signal=min(pixel[1]-pixel[0],pixel[1]-pixel[2]+.25f);
+    return 1-clamp((signal-low)/(high-low),0f,1f);
+}
+unittest {
+    assert(cyanGreenAlpha([0,1,1])==0);
+    assert(cyanGreenAlpha([1,1,1])==1);
+    assert(cyanGreenAlpha([0,0,1])==1);
+}
+
+/// Minimum opacity compatible with a known plate and a bounded foreground.
+float plateOpacity(KeyRGB pixel,KeyRGB background){
+    float a=0;
+    foreach(c;0..3){
+        float v=pixel[c],b=background[c];
+        enforce(v>=0&&v<=1&&b>=0&&b<=1,"Invalid color");
+        if(v<b)a=max(a,(b-v)/b);
+        if(v>b)a=max(a,(v-b)/(1-b));
+    }
+    return a;
+}
+unittest {
+    assert(plateOpacity([0,1,0],[0,1,0])==0);
+    assert(plateOpacity([.5f,.5f,0],[0,1,0])==.5f);
+    assert(plateOpacity([1,0,1],[0,1,0])==1);
+}

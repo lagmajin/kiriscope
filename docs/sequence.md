@@ -62,3 +62,10 @@ assert(restored == doc);
 - adaptiveDepth(current, history, localRange) は正規化深度と位置合わせ済み履歴、近傍の最大深度と最小深度の差を取る。呼び出し側で往復フローや輝度の不一致を除外する。
 - projectAlpha(a, pixel, lo, low, hi, high) は近傍の α 両端とその RGB から色を線分に射影し、α の変更量を ±0.2 に制限する。局所色が不均一だと誤差が増えるため実験用。
 - confirmAfterGap(gap, nextVisible, similarity, threshold) は可視に戻った観測の採否を返す。直前の連続不可視数が 5 以上で次も不可視なら類似度で判定する。次フレームがないときは呼び出しを省く。出力のみに適用し履歴は元の観測で更新する。
+
+## 背景の照明むらと境界の扱い
+
+- cyanGreenAlpha(pixel, low, high) は正規化RGBで緑からシアンまでを抜く。緑と赤の差、緑と青の差に0.25を加えた値の小さい方を使う。スタジオ写真での試行値は low=0.15、high=0.25。シアンの衣装にも反応するので背景と前景の両方で調整する。
+- boundaryDepth(current, history, localRange) は差が0.025未満なら履歴を70%混ぜる。その他は adaptiveDepth と同じ。残像を避けたい場合は従来方式を使う。
+- plateOpacity(pixel, background) は既知の背景と値域内の前景で説明可能な最小αを返す。同じ合成空間の0〜1 RGBを渡す。背景が正確に位置合わせされた場合に限り max(推定α, 下限) で補正する。量子化や露光差にも注意。
+- pairedScore(memory, first, second) は2枚の特徴を同じ保存特徴と比較し、低い方のコサイン類似度を保存特徴間で最大化する。記憶や入力が空なら−1。両特徴と登録特徴の次元を揃える。追加判定は任意で、未来フレームが必要。
