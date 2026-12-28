@@ -1670,3 +1670,46 @@ unittest{
     p.observe(.75f,.75f,.5f,0,true);
     assert(p.errors()==[.125,.25]);
 }
+
+/// Raw RGB input for models trained without the Laplacian preprocessor.
+ubyte[] glassRGBMask(const(ubyte)[] rgb,int width,const(float)[] weights,float threshold=0){
+    return glassLogitMask(glassNet(rgb,width,weights),threshold);
+}
+ubyte[] glassLogitMask(const(float)[] logits,float threshold){
+    auto mask=new ubyte[logits.length];
+    foreach(i,v;logits)mask[i]=cast(ubyte)(v>=threshold);
+    return mask;
+}
+unittest{
+    float[1401] w;w[]=0;w[$-1]=-.1f;
+    assert(glassRGBMask([ubyte(0),0,0],1,w)==[0]);
+}
+
+/// Reliability of estimated mixed pixels from other clips. The target never
+/// supplies labels to confidence(). Smooth sparse cells toward the global rate.
+struct StrandReliability {
+    long[60] counts,hits;
+    long total,correct;
+    static int cell(float alpha,float delta,float raw){
+        return StrandResidual.bin(alpha,delta,raw);
+    }
+    void observe(float alpha,float delta,float raw,float target){
+        import std.math : abs;
+        if(alpha<=.05f||alpha>=.95f)return;
+        int i=cell(alpha,delta,raw);
+        bool ok=abs(alpha-target)<=.1f;
+        counts[i]++;hits[i]+=ok;total++;correct+=ok;
+    }
+    double prior()const{return (correct+1.)/(total+2.);}
+    double confidence(float alpha,float delta,float raw)const{
+        enforce(alpha>.05f&&alpha<.95f);
+        auto i=cell(alpha,delta,raw);
+        return (hits[i]+32*prior())/(counts[i]+32.);
+    }
+}
+unittest{
+    StrandReliability table;
+    assert(table.confidence(.5f,0,.5f)==.5);
+    table.observe(.5f,0,.5f,.5f);
+    assert(table.confidence(.5f,0,.5f)>table.prior());
+}

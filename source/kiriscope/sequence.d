@@ -1225,3 +1225,29 @@ unittest{
     ubyte[] a=[7],b=[1];
     assert(recoveryDifference(a,b,1,0,0,0,0)==6);
 }
+
+/// Reject isolated visibility spikes or require appearance agreement on return.
+bool confirmReappearance(bool wasVisible,bool nowVisible,bool nextVisible,
+                         double difference,double limit,bool allowSimilar=false){
+    enforce(limit>=0);
+    return nowVisible&&(wasVisible||(allowSimilar?(nextVisible||difference<=limit):(nextVisible&&difference<=limit)));
+}
+unittest{
+    assert(!confirmReappearance(false,true,false,0,255));
+    assert(!confirmReappearance(false,true,true,22,20));
+    assert(confirmReappearance(true,true,false,99,0));
+}
+
+
+/// True when the only visible frame in a full centered window is its center.
+bool isolatedReturn(const(float)[] data,size_t index,size_t stride,int radius){
+    enforce(index<data.length&&stride>0&&radius>0);
+    if(index/stride<radius||(data.length-1-index)/stride<radius)return false;
+    foreach(j;1..radius+1)if(data[index-j*stride]>.5f||data[index+j*stride]>.5f)return false;
+    return data[index]>.5f;
+}
+unittest{
+    float[] a=[1,0,1,0,0];
+    assert(isolatedReturn(a,2,1,1)&&!isolatedReturn(a,2,1,2));
+    assert(!isolatedReturn(a,0,1,1));
+}

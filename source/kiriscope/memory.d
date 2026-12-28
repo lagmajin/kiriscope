@@ -1208,3 +1208,36 @@ unittest{
     float[][] q=[[1f,0f],[0f,2f]],h=[[3f,0f],[0f,4f]];
     assert(meanAgreement(descriptorMean(q),descriptorMean(h))==trackletAppearance(q,h));
 }
+
+/// Cosine of pooled descriptors removes the penalty for within-track variation.
+double pooledCosine(const(double)[] a,const(double)[] b){
+    import std.math : sqrt;
+    auto norm=sqrt(meanAgreement(a,a)*meanAgreement(b,b));
+    enforce(norm>0&&isFinite(norm));
+    return meanAgreement(a,b)/norm;
+}
+unittest{
+    assert(pooledCosine([.5,0.],[.25,0.])==1);
+}
+
+/// Track top two scores without knowing the expected identity.
+struct IdentityRanking {
+    int winner;
+    double best=-double.infinity,second=-double.infinity;
+    /// Submit one pooled score per distinct positive ID.
+    void add(int id,double score){
+        enforce(id>0&&isFinite(score));
+        if(score>best){second=best;best=score;winner=id;}
+        else if(score>second)second=score;
+    }
+    bool accepted(double threshold=.8,double margin=.08)const{
+        return isFinite(second)&&best>=threshold&&best>second&&best-second>=margin;
+    }
+}
+unittest{
+    IdentityRanking r;
+    r.add(1,.9);r.add(2,.1);
+    assert(r.accepted());
+    r.add(3,.89);
+    assert(!r.accepted());
+}
