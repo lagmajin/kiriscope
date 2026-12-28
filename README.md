@@ -154,3 +154,7 @@ LD_LIBRARY_PATH="$PWD/build:$LD_LIBRARY_PATH" build/demo
 ```
 
 同じスレッドで最初にks_init、最後にks_shutdownを1回ずつ呼びます。ks_openで取得したContextはks_closeで解放してください。ノードIDは作成元のContextでのみ有効です。入出力は行末の余白なしの8ビット配列で、呼び出し側が管理します。失敗時は戻り値が非ゼロとなり、ks_errorで直近の例外メッセージを参照できます。
+
+## 動画処理
+
+[特徴量照合、マットの内部解像度、視差生成、マスク履歴の保存](docs/sequence.md) は D API から利用できます。

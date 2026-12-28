@@ -1,6 +1,8 @@
 module kiriscope;
 
 public import kiriscope.tracking;
+public import kiriscope.sequence;
+public import kiriscope.maskarchive;
 
 import std.algorithm : min, max, clamp;
 import std.exception : enforce;
