@@ -154,6 +154,7 @@ final class Context {
         return results;
     }
 
+    private Backend activeBackend;
     private VideoRun videoRun;
     VideoPipeline video(uint width, uint height, uint channels = 4) {
         return new VideoPipeline(this,width,height,channels);
@@ -172,6 +173,7 @@ final class Context {
 
     static Context open(Backend backend, string library = null) {
         auto ctx = new Context;
+        ctx.activeBackend=backend;
         if (backend == Backend.cpu) return ctx;
         import std.path : absolutePath;
         import std.algorithm : canFind;
@@ -1033,6 +1035,54 @@ final class ChangedRowsVideo {
     /// Retain immutable frame storage. Include both blur margins in the cutoff.
     /// A full pass avoids the scratch-to-result copy for broad changes.
     private double threshold=0.75;
+    private bool hasProfile;
+    private string profileKey(string device,string driver){
+        import std.format : format;
+        import std.digest : toHexString;
+        pipe.checkFrame();
+        enforce(device.length && driver.length,"Device ID and driver version required");
+        auto bytes=cast(const(ubyte)[])curve.map[];
+        return format("KiriRows-v1|%s|%s:%s|%s:%s|%s|%s|%s|%.17g|%s|%s",
+            pipe.ctx.activeBackend,device.length,device,driver.length,driver,
+            pipe.job.w,height,pipe.job.channels,sigma,straight,toHexString(bytes));
+    }
+    /// Caller supplies a stable device identifier and driver version. One file per profile.
+    void saveProfile(string path,string device,string driver){
+        import std.file : write,rename,remove,exists;
+        import std.format : format;
+        import std.uuid : randomUUID;
+        import std.digest.crc : crc32Of;
+        import std.digest : toHexString;
+        enforce(hasProfile,"Calibrate before saving");
+        auto body=profileKey(device,driver)~format("\n%.17g %.17g %.17g",threshold,candidate,estimatedSaving);
+        auto tmp=path~"."~randomUUID().toString();
+        scope(failure)if(exists(tmp))remove(tmp);
+        write(tmp,body~"\n"~toHexString(crc32Of(body)));
+        rename(tmp,path);
+    }
+    /// A miss leaves the active policy intact. CRC detects accidental corruption.
+    bool loadProfile(string path,string device,string driver){
+        import std.file : readText,getSize;
+        import std.string : split;
+        import std.conv : to;
+        import std.digest.crc : crc32Of;
+        import std.digest : toHexString;
+        import std.math : isFinite;
+        auto key=profileKey(device,driver);
+        try{
+            if(getSize(path)>key.length+256)return false;
+            auto data=readText(path);
+            if(data.length<=key.length+10 || data[0..key.length]!=key ||
+               data[key.length]!='\n' || data[$-9]!='\n' ||
+               data[$-8..$]!=toHexString(crc32Of(data[0..$-9])))return false;
+            auto fields=data[key.length+1..$-9].split();
+            if(fields.length!=3)return false;
+            auto cutoff=fields[0].to!double,best=fields[1].to!double,gain=fields[2].to!double;
+            if(!(best>0 && best<=1 && gain>=0 && gain<=1 && cutoff==(gain>0.04?best:0.75)))return false;
+            threshold=cutoff;candidate=best;estimatedSaving=gain;hasProfile=true;
+            return true;
+        }catch(Exception){return false;}
+    }
     private double candidate=0.75,estimatedSaving=0;
     double fullThreshold() const {return threshold;}
     double measuredCandidate() const {return candidate;}
@@ -1083,6 +1133,7 @@ final class ChangedRowsVideo {
         candidate=choice;
         estimatedSaving=fixedCost>0?(fixedDelta-minimum)/fixedCost:0;
         threshold=estimatedSaving>0.04?choice:0.75;
+        hasProfile=true;
         return threshold;
     }
     private const(ubyte)[] updateRows(const(ubyte)[] frame,bool retain,double cutoff){

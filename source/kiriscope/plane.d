@@ -317,6 +317,61 @@ final class PlaneIdentities {
     bool bridgeGaps;
     bool fastMotion;
     bool normalizeExposure;
+    bool localExposure;
+
+    // Fit a global exposure ratio, then blend reliable low-frequency offsets.
+    // Suppress local fitting when the key and current tile disagree structurally.
+    private static void relight(ref Image im,const Image key){
+        int w=im.width,h=im.height;
+        enum pitch=48;
+        int nx=1+(w+pitch-1)/pitch,ny=1+(h+pitch-1)/pitch;
+        int[256] histA,histB;
+        int n;
+        for(size_t i=0;i<im.pixels.length;i+=17){
+            histA[key.pixels[i]]++;histB[im.pixels[i]]++;n++;
+        }
+        int quantile(ref int[256] hist,int pct){
+            int count;
+            foreach(i,v;hist)if((count+=v)*100L>=long(n)*pct)return cast(int)i;
+            return 255;
+        }
+        int a=quantile(histA,85)-quantile(histA,15);
+        int b=quantile(histB,85)-quantile(histB,15);
+        double gain=b>24?max(0.65,min(1.55,double(a)/b)):1;
+        if(abs(gain-1)<0.06)gain=1;
+        double bias=quantile(histA,50)-gain*quantile(histB,50);
+        if(abs(bias)>80){compensate(im,key);return;}
+        auto offsets=new double[nx*ny];
+        foreach(gy;0..ny)foreach(gx;0..nx){
+            int cx=min(w-1,gx*pitch),cy=min(h-1,gy*pitch);
+            int[511] bins;
+            int count=0;
+            for(int y=max(0,cy-32);y<min(h,cy+32);y+=4)
+                for(int x=max(0,cx-32);x<min(w,cx+32);x+=4){
+                    int i=y*w+x,v=im.pixels[i];
+                    if(v<4||v>251)continue;
+                    int d=key.pixels[i]-cast(int)(gain*v+bias);
+                    bins[255+max(-255,min(255,d))]++;count++;
+                }
+            int mid=0,total=0;
+            while(mid<510 && total+bins[mid]<=count/2)total+=bins[mid++];
+            int agree=0;
+            foreach(i;max(0,mid-12)..min(511,mid+13))agree+=bins[i];
+            double shift=bias;
+            if(count>=12 && agree*5>=count*3 && abs(mid-255)<=64)shift+=mid-255;
+            offsets[gy*nx+gx]=abs(shift)<4?0:shift;
+        }
+        foreach(y;0..h){
+            double fy=double(y%pitch)/pitch;
+            foreach(x;0..w){
+                int k=y/pitch*nx+x/pitch,i=y*w+x;
+                double fx=double(x%pitch)/pitch;
+                double s=(1-fy)*((1-fx)*offsets[k]+fx*offsets[k+1])+
+                         fy*((1-fx)*offsets[k+nx]+fx*offsets[k+nx+1]);
+                im.pixels[i]=cast(ubyte)max(0,min(255,cast(int)(gain*im.pixels[i]+s+0.5)));
+            }
+        }
+    }
     private static void compensate(ref Image im,const Image key){
         // Estimate a global offset from distributed samples. Ignore localized changes.
         int[511] hist;
@@ -701,7 +756,8 @@ final class PlaneIdentities {
     PlaneIdentity[] update(const Image frame,Context gpu=null){
         enforce(entries.length && frame.width==width && frame.height==height);
         auto im=frame.gray();
-        if(normalizeExposure)compensate(im,entries[0].templateImage);
+        if(localExposure)relight(im,entries[0].templateImage);
+        else if(normalizeExposure)compensate(im,entries[0].templateImage);
         auto result=new PlaneIdentity[entries.length];
         PlaneResult camera;
         if(bridgeGaps){
@@ -1069,4 +1125,25 @@ unittest {
     foreach(y;36..45)foreach(x;36..45)b.pixels[y*88+x]+=48;
     assert(!ids.update(b)[0].visible);
     assert(ids.update(a)[0].visible);
+}
+
+unittest {
+    auto a=Image(97,99),b=Image(97,99);
+    uint seed=107;
+    foreach(i,ref p;a.pixels){
+        seed=seed*1664525+1013904223;
+        p=cast(ubyte)(seed>>25);
+        b.pixels[i]=cast(ubyte)(p*1.25+int(i%97)/4);
+    }
+    auto before=b.gray;
+    PlaneIdentities.relight(b,a);
+    long initial,corrected;
+    foreach(i,v;a.pixels){
+        initial+=abs(int(v)-before.pixels[i]);
+        corrected+=abs(int(v)-b.pixels[i]);
+    }
+    assert(corrected<initial);
+    auto black=Image(1,1);
+    PlaneIdentities.relight(black,black);
+    assert(black.pixels[0]==0);
 }

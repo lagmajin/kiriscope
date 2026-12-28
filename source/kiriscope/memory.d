@@ -1375,3 +1375,53 @@ unittest {
     assert(cadence.select(a,b,33,35));
     assert(cadence.select(b,b,33,35,true));
 }
+
+/// One instance per persistent object ID. Boxes are half-open pixel bounds.
+/// A missing detection or a large displacement requests an immediate key mask.
+struct ObjectCadence {
+    double budget=60;
+    uint maxGap=4;
+    private double accumulated=0;
+    private uint gap;
+    /// Optional tighter gap for small objects (fraction of the frame).
+    double smallFraction=0;
+    private int[4] prior;
+    bool select(const(ubyte)[] prev,const(ubyte)[] curr,int w,int h,
+                int[4] box,bool last=false){
+        import std.math : abs;
+        enforce(w>0 && h>0 && w<=int.max/3/h && prev.length==3*w*h &&
+            curr.length==prev.length && budget>0 && isFinite(budget) && maxGap);
+        if(box[2]<=box[0]||box[3]<=box[1]){
+            prior=typeof(prior).init;accumulated=0;gap=0;return true;
+        }
+        enforce(box[0]>=0&&box[1]>=0&&box[2]<=w&&box[3]<=h);
+        double movement=0;
+        if(prior[2]>prior[0]){
+            foreach(i;0..4)movement+=abs(box[i]-prior[i])/double(prior[2+i%2]-prior[i%2]);
+        }
+        prior=box;
+        long sum,count;
+        for(int y=box[1];y<box[3];y+=4)for(int x=box[0];x<box[2];x+=4){
+            int k=(y*w+x)*3+1;
+            sum+=abs(int(curr[k])-prev[k]);count++;
+        }
+        accumulated+=double(sum)/count+35*movement;
+        gap++;
+        enforce(smallFraction>=0 && smallFraction<=1);
+        bool small=(box[2]-box[0])*(box[3]-box[1])<smallFraction*w*h;
+        if(last||movement>0.65||gap>=maxGap||(small && gap>=2)||accumulated>=budget){
+            accumulated=0;gap=0;return true;
+        }
+        return false;
+    }
+}
+
+unittest {
+    ObjectCadence a,b;
+    auto still=new ubyte[24*8*3],moving=still.dup;
+    foreach(y;0..8)moving[y*72..y*72+24]=255;
+    assert(a.select(still,moving,24,8,[0,0,8,8]));
+    assert(!b.select(still,moving,24,8,[16,0,24,8]));
+    assert(b.select(still,moving,24,8,[0,0,0,0]));
+    assert(b.select(still,moving,24,8,[16,0,24,8],true));
+}
