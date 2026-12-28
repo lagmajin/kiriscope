@@ -3,3 +3,4 @@
 *.o
 /kiriscope-test-library
 /edges
+/build/

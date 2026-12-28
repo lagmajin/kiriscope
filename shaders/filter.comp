@@ -1,0 +1,13 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x=16, local_size_y=16) in;
+layout(binding=0) readonly buffer InputBuffer { uint src[]; };
+layout(binding=1) writeonly buffer OutputBuffer { uint dst[]; };
+layout(push_constant) uniform Params { uint w, h, sobel, level; };
+#define FN
+#include "filter.inc"
+void main() {
+    uvec2 p = gl_GlobalInvocationID.xy;
+    if (p.x < w && p.y < h)
+        dst[p.y*w+p.x] = filterPixel(int(p.x),int(p.y));
+}

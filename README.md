@@ -42,3 +42,22 @@ void main() {
 - `otsuLevel()` はクラス間分散を最大にするしきい値を返します。単色では0です。`threshold(level)` は明るさがlevelを超える画素を255、それ以外を0にします。
 
 初版は静止画の基本処理が対象です。OpenCVのAPI互換、動画、カメラ、特徴点マッチングには対応していません。
+
+## GPUでの実行（実験的）
+
+Vulkan Compute（GLSL / HLSL）、DirectX 12（HLSL）、オプションのCUDAに対応する共通APIです。[ビルド手順と検証状況](docs/gpu-design.md)を参照してください。
+
+```d
+import kiriscope;
+import kiriscope.compute;
+
+void main() {
+    auto ctx = Context.open(Backend.vulkan, "build/libkiri_vk.so");
+    scope(exit) ctx.close();
+    auto result = ctx.upload(loadPNG("input.png"))
+                     .gray().edges().threshold(95).download();
+    result.savePNG("mask.png");
+}
+```
+
+CPUのみで試す場合は `Context.open(Backend.cpu)` を使えます。GPU版では上記3演算を1回のカーネルで処理します。ぼかし、リサイズ、大津の二値化は現在CPUのImage APIで利用できます。
