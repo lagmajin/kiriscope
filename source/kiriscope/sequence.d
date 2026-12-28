@@ -362,3 +362,49 @@ unittest {
     auto stable=parallaxRGB(rgb,depth,width,height,0);
     assert(!refineGaps(stable,b,width,height));
 }
+
+/// Reuse only previously synthesized samples at compatible projected depths.
+/// The caller supplies the old and current shifts of a fixed reference view.
+size_t stabilizeGaps(ref ParallaxFrame current,ref const ParallaxFrame prior,
+                     int width,double previousShift,double shift,double pivot=.5,bool stationaryOnly=false){
+    import std.math : abs;
+    enforce(width>0&&isFinite(previousShift)&&isFinite(shift)&&abs(previousShift)<=width&&
+        abs(shift)<=width&&pivot>=0&&pivot<=1,"Invalid shift");
+    auto n=current.valid.length;
+    enforce(n%width==0 && current.fillDepth.length==n && prior.valid.length==n &&
+        prior.fillDepth.length==n&&current.rgb.length==3*n&&prior.rgb.length==3*n&&
+        current.rgb.ptr!=prior.rgb.ptr,"Invalid history");
+    size_t reused;
+    foreach(i,valid;current.valid){
+        if(valid)continue;
+        double d=current.fillDepth[i]/255.-pivot;
+        long offset=cast(long)round(previousShift*d)-cast(long)round(shift*d);
+        if(stationaryOnly&&offset!=0)continue;
+        long x=cast(long)(i%width)+offset;
+        if(x<0||x>=width)continue;
+        auto j=i/width*width+x;
+        if(prior.valid[j]||abs(int(current.fillDepth[i])-prior.fillDepth[j])>12)continue;
+        int diff;
+        foreach(c;0..3)diff+=abs(int(current.rgb[i*3+c])-prior.rgb[j*3+c]);
+        if(diff>96)continue;
+        foreach(c;0..3)current.rgb[i*3+c]=cast(ubyte)((int(current.rgb[i*3+c])+prior.rgb[j*3+c]+1)/2);
+        ++reused;
+    }
+    return reused;
+}
+
+/// Copy an inferred RGB8 image only into the missing pixels.
+void applyGapRGB(ref ParallaxFrame frame,const(ubyte)[] prediction){
+    enforce(frame.rgb.length==prediction.length&&frame.rgb.length==3*frame.valid.length,
+            "Invalid inpaint dimensions");
+    foreach(i,v;frame.valid)if(!v)frame.rgb[i*3..i*3+3]=prediction[i*3..i*3+3];
+}
+unittest {
+    ubyte[] rgb=[10,10,10, 20,20,20],z=[0,0];
+    auto a=parallaxRGB(rgb,z,2,1,0),b=parallaxRGB(rgb,z,2,1,0);
+    a.valid[0]=0;b.valid[0]=0;
+    a.rgb[]=30;
+    assert(stabilizeGaps(b,a,2,0,0)==1&&b.rgb[0]==20&&b.rgb[3]==20);
+    applyGapRGB(b,a.rgb);
+    assert(b.rgb[0]==30&&b.rgb[3]==20);
+}
