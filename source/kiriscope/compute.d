@@ -15,7 +15,7 @@ version (Windows) {
 }
 
 
-private enum Op : uint { create, destroy, allocate, free, upload, dispatch, download }
+private enum Op : uint { create, destroy, allocate, free, upload, dispatch, download, parallax }
 private struct Request {
     Op op;
     uint w, h, sobel, level;
@@ -215,6 +215,31 @@ final class Context {
         return r.dst;
     }
 
+    /// Synchronous sparse patch matching on Vulkan or DirectX 12.
+    void parallax(const(ubyte)[] prev,const(ubyte)[] cur,int width,int[4][] rows){
+        import core.stdc.string : memcpy;
+        enforce(!closed&&run !is null&&track is null&&width>=15&&prev.length==cur.length&&
+                cur.length%width==0&&cur.length/width>=15&&cur.length<=int.max-3&&rows.length<=65535);
+        if(!rows.length)return;
+        uint plane=cast(uint)((cur.length+3)/4);
+        uint words=2+2*plane+4*cast(uint)rows.length;
+        auto packed=new uint[words];
+        packed[0]=width;packed[1]=cast(uint)(cur.length/width);
+        memcpy(packed.ptr+2,prev.ptr,prev.length);
+        memcpy(packed.ptr+2+plane,cur.ptr,cur.length);
+        memcpy(packed.ptr+2+2*plane,rows.ptr,rows.length*16);
+        auto a=acquire(words,1);
+        scope(exit)foreach(ref slot;pool)if(slot.ptr==a)slot.busy=false;
+        auto b=acquire(words,1);
+        scope(exit)foreach(ref slot;pool)if(slot.ptr==b)slot.busy=false;
+        call(Request(Op.upload,words,1,0,0,null,a,packed.ptr));
+        call(Request(Op.parallax,words,1,2,cast(uint)rows.length,a,b));
+        call(Request(Op.download,cast(uint)rows.length*2,1,0,0,b,null,packed.ptr));
+        foreach(i,ref r;rows){
+            r[2]=cast(int)packed[2*i];r[3]=cast(int)packed[2*i+1];
+        }
+        counters.uploads++;counters.dispatches++;counters.downloads++;
+    }
     private void* acquire(uint w, uint h) {
         size_t bytes = size_t(w) * h * 4;
         size_t best = pool.length;

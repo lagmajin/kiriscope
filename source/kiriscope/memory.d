@@ -815,3 +815,41 @@ int encoderBatch(int preview,int window,int stride){
 unittest{
     assert(encoderBatch(4,16,8)==4&&encoderBatch(6,16,8)==2);
 }
+/// Assign a variable set of detections. -1 keeps an identity unassigned.
+int[] reidentify(const(float)[] gallery,const(float)[] detections,int dim,double threshold){
+    enforce(dim>0&&gallery.length%dim==0&&detections.length%dim==0&&gallery.length&&gallery.length/dim<=8&&threshold>=-1&&threshold<=1);
+    int n=cast(int)(gallery.length/dim);
+    struct State { double score=-double.max; int[8] ids=-1; }
+    auto dp=new State[1<<n];
+    dp[0].score=0;
+    foreach(j;0..detections.length/dim){
+        auto prior=dp.dup;
+        foreach(i;0..n){
+            double gain=descriptorCosine(gallery[i*dim..i*dim+dim],detections[j*dim..j*dim+dim])-threshold;
+            if(gain<=0)continue;
+            foreach_reverse(mask;0..1<<n){
+                int next=mask|(1<<i);
+                if(next==mask||prior[mask].score<0)continue;
+                if(prior[mask].score+gain>dp[next].score){
+                    dp[next]=prior[mask];dp[next].score+=gain;dp[next].ids[i]=cast(int)j;
+                }
+            }
+        }
+    }
+    int best;
+    foreach(i;1..1<<n)if(dp[i].score>dp[best].score)best=i;
+    return dp[best].ids[0..n].dup;
+}
+unittest{
+    float[] a=[1,0,0,1],b=[0,1];
+    assert(reidentify(a,b,2,.3)==[-1,0]);
+}
+
+/// Fresh frames to encode together for offline windows, including lookahead.
+int encoderRead(int total,int sent,int window=16){
+    enforce(total>sent&&sent>=0&&window>=2&&window%2==0);
+    return min(total-sent,window);
+}
+unittest{
+    assert(encoderRead(49,16)==16&&encoderRead(49,48)==1);
+}

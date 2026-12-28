@@ -233,3 +233,11 @@ assert(restored == doc);
 * keying.swapTransmission adds the difference between estimated new and old transmitted radiance, weighted by transmission. Supply linear colors and an externally estimated glass region. Output is clipped to [0,1].
 * memory.matchAppearance assigns 1–8 equal-length nonzero descriptors by maximum summed cosine. Return values index the candidates in gallery order. Use only for fixed groups where all identities are present.
 * keying.strandConfidence takes a previous index q from strandSource. Return zero on nonreciprocal motion or no improvement over stationary history. Blend toward warped detail by this weight. Use separate history buffers and reject indices outside the active region.
+
+## Full-width tracking and graphics backends
+
+* memory.encoderRead schedules a full encoder batch after the first confirmed window. Keep the surplus features for the following stride. This adds up to one stride of input delay and is intended for saved video.
+* Context.parallax accepts two grayscale byte arrays, width and 1–65535 int[4] queries (x,y,u,v). It overwrites u,v with the matched location. Rebuild the Vulkan and DirectX 12 libraries together with the new HLSL. Operation 7 packs both input planes and the query list in one storage buffer. A workgroup per point resolves the minimum with raster-order ties. CUDA uses the separate sequence.gpuParallax entry point.
+* keying.detectGlassRim estimates a dark upper rim on interleaved RGB8 via a quadratic curve. The model assumes one wide glass with a contrasting rim. Inspect score and reject weak fits. It does not segment arbitrary transparent objects.
+* memory.reidentify matches up to eight gallery descriptors to any number of detections. Maximize summed cosine above threshold using a subset dynamic program. A returned -1 indicates no assigned detection. Descriptor dimensions and preprocessing must agree.
+* keying.chooseStrand selects current, detail-only, aligned detail or full-alpha smoothing from bidirectional confidence, absolute 8-bit matte change and summed normalized RGB change. Keep independent previous-frame buffers. The two policies are experimental.

@@ -953,3 +953,61 @@ unittest{
     assert(strandConfidence(a,b,10,55,54)==1);
     assert(strandConfidence(a,b,10,55,55)==0);
 }
+/// Detect a dark, convex rim spanning the image using clipped valley contrast.
+struct GlassRim {
+    float center,top,curve,score;
+    float edge(float x,int width)const{
+        float u=(x-center)/width;
+        return top+curve*u*u;
+    }
+}
+GlassRim detectGlassRim(const(ubyte)[] rgb,int w){
+    import std.algorithm : min,max;
+    enforce(w>=64&&rgb.length<int.max&&rgb.length%w==0&&rgb.length/w%3==0&&rgb.length/w>=192);
+    int h=cast(int)rgb.length/w/3;
+    auto response=new short[w*h];
+    for(int y=5;y<h-5;y++)for(int x=0;x<w;x+=4){
+        int i=(y*w+x)*3+1;
+        response[y*w+x]=cast(short)min(75,max(0,(int(rgb[i-15*w])+rgb[i+15*w])/2-rgb[i]));
+    }
+    auto best=GlassRim(w*.5f,0,0,0);
+    int step=max(w/32,1);
+    for(int cx=w/4;cx<=w*3/4;cx+=step)foreach(c;1..13){
+        auto m=GlassRim(cx,0,h*c/12f,0);
+        for(int y=5;y<h/2;y++){
+            int sum;
+            for(int x=0;x<w;x+=4){
+                int row=y+cast(int)(m.edge(x,w)+.5f);
+                if(row<h)sum+=response[row*w+x];
+            }
+            float score=sum*4f/w;
+            if(score>best.score)best=GlassRim(cx,y,m.curve,score);
+        }
+    }
+    return best;
+}
+unittest{
+    auto rgb=new ubyte[64*64*3];rgb[]=200;
+    rgb[3*64*14..3*64*16]=0;
+    assert(detectGlassRim(rgb,64).score>20);
+}
+enum StrandMode { current, detail, aligned, steady }
+/// Prefer stable full-alpha history only when the base matte is stationary.
+StrandMode chooseStrand(float confidence,int delta,float rgbChange,bool conservative=false){
+    if(conservative){
+        if(rgbChange>=.06f)return StrandMode.current;
+        if(confidence>=.5f)return StrandMode.aligned;
+        if(delta==0&&rgbChange<.006f)return StrandMode.steady;
+        return StrandMode.detail;
+    }
+    if(rgbChange>=.06f||delta>32)return StrandMode.current;
+    if(confidence>=.65f)return StrandMode.aligned;
+    if(delta<=1&&rgbChange<.02f)return StrandMode.steady;
+    return StrandMode.detail;
+}
+unittest{
+    assert(chooseStrand(.8f,5,.01f)==StrandMode.aligned);
+    assert(chooseStrand(0,0,.01f)==StrandMode.steady);
+    assert(chooseStrand(0,4,.01f)==StrandMode.detail);
+    assert(chooseStrand(1,50,0)==StrandMode.current);
+}

@@ -40,7 +40,14 @@ template <class Device> int invoke(void **state, Request *r) noexcept {
     case 4:
       d->upload(*b, *r);
       break;
+#ifdef KIRI_PATCH_SEARCH
+    case 7:
+      r->sobel = 2;
+      d->dispatch(*a, *b, *r);
+      break;
+#endif
     case 5:
+      if (r->sobel > 1) throw std::runtime_error("Invalid filter");
       d->dispatch(*a, *b, *r);
       break;
     case 6:

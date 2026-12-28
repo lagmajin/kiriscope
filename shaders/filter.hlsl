@@ -12,8 +12,10 @@ ConstantBuffer<Params> config : register(b0);
 #define level config.cutoff
 #define FN
 #include "filter.inc"
+#include "parallax.hlsli"
 [numthreads(16,16,1)]
-void main(uint3 p : SV_DispatchThreadID) {
+void main(uint3 p : SV_DispatchThreadID, uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
+    if (sobel==2) { parallax(group.x,lane); return; }
     if (p.x < w && p.y < h)
         dst[p.y*w+p.x] = filterPixel(int(p.x),int(p.y));
 }

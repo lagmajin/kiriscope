@@ -10,6 +10,15 @@ void main(string[] args) {
     auto backend = args.length > 1 ? to!Backend(args[1]) : Backend.cpu;
     auto ctx = Context.open(backend, args.length > 2 ? args[2] : null);
     scope(exit) ctx.close();
+    if(backend==Backend.vulkan||backend==Backend.directX12){
+        ubyte[21*21] a,b;
+        foreach(i,ref v;a)v=cast(ubyte)(i*37);
+        b[0..439]=a[2..441];
+        int[4][] rows=[[10,10,10,10],[1,1,5,5]];
+        ctx.parallax(a,b,21,rows);
+        assert(rows[0]==[10,10,12,10]&&rows[1]==[1,1,5,5]);
+        ctx.trim();
+    }
     foreach (channels; [1u, 3u]) foreach (width; [1u,17u,256u]) {
         auto image = Image(width, width == 1 ? 1 : 19, channels);
         foreach (i, ref p; image.pixels) p = cast(ubyte)(i*73 + i/11);
