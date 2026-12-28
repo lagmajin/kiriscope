@@ -63,3 +63,40 @@ stabilizeRGB32(inputPixels, width, outputPixels, outputWidth, smoothed[i]);
 対応点は MaskPoint 配列を4組以上渡す。全時刻の CameraMotion が揃った後に別配列へ平滑化し、uint の RGB32 を逆変換して画面端を複製する。smoothCamera の末尾を省略すると元の拡大率の和に1を加える挙動を再現する。静止時に等倍を保つには false を指定する。映像の読み書きと特徴点の対応付けは呼び出し側で行う。
 
 [速度と精度の比較](https://github.com/lagmajin/ArtifactVisionLab/blob/main/experiments/results/tools/studio_fx.md)
+
+## カーブ・色相・ホワイトバランス・3ウェイ補正
+
+入力は0〜1のストレート float RGBA。各補正はαを保持する。
+
+```d
+auto master = StudioCurve([MaskPoint(0,0), MaskPoint(.5,.62), MaskPoint(1,1)]);
+master.apply(src, dst);
+HueShift[6] bands;
+bands[2] = HueShift(-10, -5, 0);
+HueShift(35, 20, -5).apply(src, dst, bands);
+auto white = StudioWhite.grayWorld(src);
+white.tint = .1f;
+white.apply(src, dst);
+StudioWheels wheels;
+wheels.lift[0] = .03f;
+wheels.gamma[1] = .95f;
+wheels.gain[2] = -.04f;
+wheels.apply(src, dst);
+studioComposite(src, top, dst, StudioBlend.stencilLuma, .73f);
+```
+
+- 各例は独立。カーブは x 昇順、同じ x は不可。端点の外は一定、区間は線形。第3引数に RGB 別の StudioCurve[3] を渡すとマスターより先に適用する。
+- HueShift は度、彩度増減率%、明度加算%の順。マスター適用後の色相で赤・黄・緑・シアン・青・マゼンタの6帯域を選ぶ。
+- grayWorld は透明画素を含めた平均を使い緑を基準にする。gain を直接指定してもよい。3ウェイは暗部の加算、全域のガンマ、明部のゲイン増分、彩度、コントラスト、明るさの順。元の計算に合わせ中間調ガンマは全域で評価する。
+- StudioBlend は計34モード。追加分は divide、pinLight、vividLight、linearLight、hardMix、classicBurn、linearDodge、classicDodge、classicDifference、hue、saturation、color、luminosity、dissolve、dancingDissolve、stencilAlpha、stencilLuma、silhouetteAlpha、silhouetteLuma。元の CPU 実装に合わせ dissolve 2種は乱数なしで同じ動作。ステンシルとシルエットは下層の RGB を保ちαだけを変更する。
+
+## Dだけで平面追跡する
+
+```d
+auto r = trackPlaneNative(previousImage, currentImage, corners, 3);
+if (r.valid) corners = r.corners;
+```
+
+[plane.d](../source/kiriscope/plane.d) は同サイズの Image 2枚（グレーまたはRGB）から画像全体のコーナーを最大240点選ぶ。ピラミッドLKの往復誤差1.5px以下の点で、固定シードのRANSACと最小二乗法による再推定を行う。第4引数は射影誤差の許容値（px）。OpenCV アダプターは不要。動く前景と背景が別々の平面にあるときは異なる平面を選び得る。元の挙動が必要な場合は trackPlane と OpenCV アダプターを使う。
+
+[比較結果](https://github.com/lagmajin/ArtifactVisionLab/blob/main/experiments/results/tools/grade.md)

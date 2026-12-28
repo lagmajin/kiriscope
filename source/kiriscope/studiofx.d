@@ -183,7 +183,10 @@ struct StudioLevels {
 }
 
 enum StudioBlend { normal, add, subtract, multiply, screen, overlay, darken, lighten,
-                   dodge, burn, hardLight, softLight, difference, exclusion, linearBurn }
+                   dodge, burn, hardLight, softLight, difference, exclusion, linearBurn,
+                   divide,pinLight,vividLight,linearLight,hardMix,classicBurn,linearDodge,
+                   classicDodge,classicDifference,hue,saturation,color,luminosity,dissolve,
+                   dancingDissolve,stencilAlpha,stencilLuma,silhouetteAlpha,silhouetteLuma }
 
 private float channel(StudioBlend mode)(float b,float f){
     with(StudioBlend) final switch(mode){
@@ -204,6 +207,20 @@ private float channel(StudioBlend mode)(float b,float f){
             return b+(2*f-1)*(d-b);
         case difference: return abs(b-f);
         case exclusion: return b+f-2*b*f;
+        case divide: return min(b/max(f,1e-6f),1f);
+        case pinLight: return f<0.5f?min(b,2*f):max(b,2*(f-0.5f));
+        case vividLight: return f<0.5f?(f==0?0:max(1-(1-b)/(2*f),0f)):
+                                           (f==1?1:min(b/(2*(1-f)),1f));
+        case linearLight: return clamp(b+2*f-1,0f,1f);
+        case hardMix: return b+f>=1?1:0;
+        case classicBurn: return f==0?0:max(0f,1-(1-b)/f);
+        case classicDodge: return f==1?1:min(1f,b/(1-f));
+        case linearDodge: return min(b+f,1f);
+        case classicDifference: return abs(b-f);
+        case hue: case saturation: case color: case luminosity:
+        case stencilAlpha: case stencilLuma: case silhouetteAlpha: case silhouetteLuma:
+            assert(0);
+        case dissolve: case dancingDissolve: return f;
         case linearBurn: return max(b+f-1,0f);
     }
 }
@@ -218,14 +235,34 @@ void studioComposite(const(float)[] base,const(float)[] top,float[] dst,StudioBl
             case __traits(getMember,StudioBlend,m):
                 foreach(i;0..dst.length/4){
                     auto k=i*4;
+                    enum op=__traits(getMember,StudioBlend,m);
+                    static if(op>=StudioBlend.stencilAlpha){
+                        float factor=s;
+                        static if(op==StudioBlend.stencilLuma||op==StudioBlend.silhouetteLuma)
+                            factor=unit(luma(top[k..k+3])*s);
+                        static if(op>=StudioBlend.silhouetteAlpha) factor=1-factor;
+                        dst[k..k+3]=base[k..k+3];
+                        dst[k+3]=unit(base[k+3]*factor);
+                    }else{
+                    static if(op>=StudioBlend.hue&&op<=StudioBlend.luminosity){
+                        auto x=toHSL(base[k..k+3]),y=toHSL(top[k..k+3]);
+                        static if(op==StudioBlend.hue||op==StudioBlend.color) x.h=y.h;
+                        static if(op==StudioBlend.saturation||op==StudioBlend.color) x.s=y.s;
+                        static if(op==StudioBlend.luminosity) x.l=y.l;
+                        x.h=x.h*360/360;
+                        auto rgb=fromHSL(x);
+                    }
                     float a=clamp(base[k+3],0f,1f), alpha=s+a*(1-s);
                     static foreach(j;0..3){{
                         float b=base[k+j],f=top[k+j];
-                        float c=clamp(channel!(__traits(getMember,StudioBlend,m))(b,f),0f,1f);
+                        static if(op>=StudioBlend.hue&&op<=StudioBlend.luminosity) float c=unit(rgb[j]);
+                        else static if(op==StudioBlend.dissolve||op==StudioBlend.dancingDissolve) float c=f;
+                        else float c=clamp(channel!(__traits(getMember,StudioBlend,m))(b,f),0f,1f);
                         float p=b*a*(1-s)+(c*a+f*(1-a))*s;
                         dst[k+j]=alpha<=1e-6f?0:clamp(p/alpha,0f,1f);
                     }}
                     dst[k+3]=alpha<=1e-6f?0:alpha;
+                    }
                 }
                 return;
         }
@@ -280,4 +317,155 @@ unittest {
     float[] single=[0.5f];
     filter.apply(single,1,120,-80,0.5f);
     assert(single[0]==0.25f);
+}
+
+private float unit(float x){return clamp(x,0f,1f);}
+private float luma(const(float)[] c){return 0.2126f*c[0]+0.7152f*c[1]+0.0722f*c[2];}
+
+struct StudioCurve {
+    const(MaskPoint)[] points;
+    void validate() const {
+        foreach(i,p;points) enforce(isFinite(p.x)&&isFinite(p.y)&&(!i||p.x>points[i-1].x));
+    }
+    double evaluate(double x) const {
+        if(!points.length) return x;
+        if(x<=points[0].x) return points[0].y;
+        if(x>=points[$-1].x) return points[$-1].y;
+        foreach(i;1..points.length){
+            auto a=points[i-1],b=points[i];
+            if(x<=b.x) return a.y+(x-a.x)/(b.x-a.x)*(b.y-a.y);
+        }
+        return x;
+    }
+    void apply(const(float)[] src,float[] dst,StudioCurve[3] channels=StudioCurve.init) const {
+        enforce(src.length==dst.length && src.length%4==0);
+        validate();
+        foreach(c;channels)c.validate();
+        foreach(i;0..src.length/4){
+            static foreach(j;0..3)
+                dst[4*i+j]=cast(float)evaluate(channels[j].evaluate(src[4*i+j]));
+            dst[4*i+3]=src[4*i+3];
+        }
+    }
+}
+
+private struct StudioHSL {float h=0,s=0,l=0;}
+private StudioHSL toHSL(const(float)[] c){
+    float r=c[0],g=c[1],b=c[2],hi=max(r,g,b),lo=min(r,g,b),d=hi-lo,l=(hi+lo)/2;
+    if(d==0)return StudioHSL(0,0,l);
+    float h=hi==r?(g-b)/d+(g<b?6:0):hi==g?(b-r)/d+2:(r-g)/d+4;
+    return StudioHSL(h/6,d/(l>0.5f?2-hi-lo:hi+lo),l);
+}
+private float[3] fromHSL(StudioHSL c){
+    float l=c.l,s=c.s;
+    if(!s)return [l,l,l];
+    float q=l<0.5f?l*(1+s):l+s-l*s,p=2*l-q;
+    float component(float t){
+        if(t<0)t+=1;
+        if(t>1)t-=1;
+        if(t<1f/6)return p+(q-p)*6*t;
+        if(t<0.5f)return q;
+        if(t<2f/3)return p+(q-p)*(2f/3-t)*6;
+        return p;
+    }
+    return [component(c.h+1f/3),component(c.h),component(c.h-1f/3)];
+}
+
+struct HueShift {
+    double degrees=0,saturation=0,lightness=0;
+    private void adjust(ref StudioHSL c) const {
+        c.h+=cast(float)(degrees/360);
+        if(c.h<0)c.h+=1;
+        if(c.h>1)c.h-=1;
+        c.s=unit(c.s*(1+cast(float)(saturation/100)));
+        c.l=unit(c.l+cast(float)(lightness/100));
+    }
+    void apply(const(float)[] src,float[] dst,HueShift[6] bands=HueShift.init) const {
+        enforce(src.length==dst.length && src.length%4==0 && abs(degrees)<=360);
+        foreach(b;bands) enforce(abs(b.degrees)<=360);
+        foreach(i;0..src.length/4){
+            size_t k=4*i;
+            auto c=toHSL(src[k..k+3]);
+            adjust(c);
+            int j=c.h<=30f/360||c.h>=330f/360?0:c.h<=90f/360?1:
+                c.h<=150f/360?2:c.h<=210f/360?3:c.h<=270f/360?4:5;
+            bands[j].adjust(c);
+            dst[k..k+3]=fromHSL(c)[];
+            dst[k+3]=src[k+3];
+        }
+    }
+}
+
+struct StudioWhite {
+    float[3] gain=[1,1,1];
+    float tint=0,brightness=1;
+    static StudioWhite grayWorld(const(float)[] src){
+        enforce(src.length && src.length%4==0);
+        double[3] sum=0;
+        double n=src.length/4;
+        foreach(i;0..src.length/4)
+            static foreach(j;0..3) sum[j]+=src[4*i+j];
+        double g=max(0.001,sum[1]/n);
+        return StudioWhite([cast(float)(g/max(sum[0]/n,0.001)),1f,cast(float)(g/max(sum[2]/n,0.001))]);
+    }
+    void apply(const(float)[] src,float[] dst) const {
+        enforce(src.length==dst.length && src.length%4==0);
+        foreach(i;0..src.length/4){
+            static foreach(j;0..3)
+                dst[4*i+j]=unit(src[4*i+j]*gain[j]*(1+(j==1?tint:-tint)*0.5f)*brightness);
+            dst[4*i+3]=src[4*i+3];
+        }
+    }
+}
+
+struct StudioWheels {
+    float[3] lift=0,gamma=1,gain=0;
+    float saturation=1,contrast=1,brightness=0;
+    void apply(const(float)[] src,float[] dst) const {
+        import core.stdc.math : powf;
+        enforce(src.length==dst.length && src.length%4==0);
+        foreach(g;gamma) enforce(g>0);
+        foreach(i;0..src.length/4){
+            size_t k=i*4;
+            float l=luma(src[k..k+3]),low=1-unit(l*2),high=unit((l-0.5f)*2);
+            low*=low;high*=high;
+            static foreach(j;0..3){{
+                float v=src[k+j]+lift[j]*low;
+                if(gamma[j]!=1)v=powf(unit(v),1/gamma[j]);
+                v*=1+gain[j]*high;
+                if(saturation!=1)v=l+(v-l)*saturation;
+                if(contrast!=1)v=(v-0.5f)*contrast+0.5f;
+                dst[k+j]=unit(v+brightness);
+            }}
+            dst[k+3]=src[k+3];
+        }
+    }
+}
+
+
+
+
+
+unittest {
+    import std.exception : assertThrown;
+    auto curve=StudioCurve([MaskPoint(0,0),MaskPoint(0.5,0.25),MaskPoint(1,1)]);
+    float[] src=[1f,0.5f,0f,0.25f],dst=new float[4];
+    curve.apply(src,dst);
+    assert(dst==[1f,0.25f,0f,0.25f]);
+    assertThrown(StudioCurve([MaskPoint(1,0),MaskPoint(1,1)]).apply(src,dst));
+    HueShift[6] bands;
+    bands[0]=HueShift(120,0,0);
+    float[] red=[1f,0f,0f,1f];
+    HueShift.init.apply(red,dst,bands);
+    assert(dst[1]==1 && dst[0]<1e-6f && dst[2]<1e-6f);
+    StudioWheels.init.apply(src,dst);
+    assert(src==dst);
+    StudioWhite.grayWorld(src).apply(src,dst);
+    assert(dst==[0.5f,0.5f,0f,0.25f]);
+    studioComposite(src,red,dst,StudioBlend.silhouetteAlpha,0.25f);
+    assert(dst[3]==0.1875f && dst[0..3]==src[0..3]);
+    studioComposite(src,red,dst,StudioBlend.stencilLuma,1);
+    assert(dst[3]==0.2126f*0.25f);
+    studioComposite(src,red,dst,StudioBlend.hardMix,1);
+    assert(dst==red);
 }

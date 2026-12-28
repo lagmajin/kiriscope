@@ -8,6 +8,7 @@ public import kiriscope.maskarchive;
 public import kiriscope.layers;
 public import kiriscope.studio;
 public import kiriscope.studiofx;
+public import kiriscope.plane;
 
 import std.algorithm : min, max, clamp;
 import std.exception : enforce;
