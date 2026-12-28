@@ -26,7 +26,7 @@ private struct Request {
 }
 private alias Run = extern(C) int function(void**, Request*);
 private struct Slot { void* ptr; size_t capacity; bool busy; }
-private enum Kind { input, gray, edges, threshold, curve }
+private enum Kind { input, gray, edges, threshold, curve, gaussian }
 private class Node {
     Node parent;
     Kind kind;
@@ -341,6 +341,34 @@ final class Context {
         call(Request(Op.download,cast(uint)output.length,1,0,0,b,null,cast(uint*)output.ptr));
         counters.uploads++;counters.dispatches++;counters.downloads++;
     }
+    /// 15 rotations/scales per normalized 7x7 feature. One score per pair.
+    package float[] recoveryMatches(const(float)[] keys,const(float)[] targets){
+        import std.algorithm : max;
+        enforce(keys.length && keys.length%735==0 && keys.length<=96*735 &&
+                targets.length && targets.length%49==0 && targets.length<=240*49);
+        uint cols=cast(uint)(targets.length/49),n=cast(uint)(keys.length/735)*cols;
+        auto data=studioBuffer(max(n,4+keys.length+targets.length));
+        data[0]=n;data[1]=cols;data[2]=cast(uint)keys.length;
+        auto f=cast(float[])data;
+        f[4..4+keys.length]=keys[];
+        foreach(i;0..cols)foreach(k;0..49)f[4+keys.length+k*cols+i]=targets[49*i+k];
+        auto scores=new float[n];
+        studioDispatch(data,scores,15);
+        return scores;
+    }
+    package float[] recoveryGrid(const Image image,const(float)[] pattern,uint cols,uint rows){
+        import std.algorithm : max;
+        import core.stdc.string : memcpy;
+        enforce(cols && rows && cast(ulong)cols*rows<=65535*256 &&
+            image.channels==1 && image.pixels.length<=1u<<26 && pattern.length==192);
+        auto data=studioBuffer(max(cols*rows,196+(image.pixels.length+3)/4));
+        data[0]=cols*rows;data[1]=cols;data[2]=image.width;data[3]=image.height;
+        (cast(float[])data)[4..196]=pattern[];
+        memcpy(data.ptr+196,image.pixels.ptr,image.pixels.length);
+        auto scores=new float[cols*rows];
+        studioDispatch(data,scores,16);
+        return scores;
+    }
     private uint[] studioInput;
     private uint[] studioBuffer(size_t n){
         if(studioInput.length<n)studioInput.length=n;
@@ -495,6 +523,31 @@ final class Context {
             auto end = path.length;
             bool sobel;
             uint level = 256;
+            if(path[$-1].kind==Kind.gaussian){
+                auto blur=path[--end];
+                bool edge=end && blur.children==1 && path[end-1].kind==Kind.edges;
+                if(edge)--end;
+                auto last=path[end];
+                if(end && last.children==1 && path[end-1].kind==Kind.threshold){
+                    last=path[--end];
+                    level=last.level;
+                }
+                if(run){
+                    auto tmp=acquire(last.w,last.h);
+                    scope(exit)foreach(ref slot;pool)if(slot.ptr==tmp)slot.busy=false;
+                    last.buffer=acquire(last.w,last.h);
+                    call(Request(Op.studio,last.w,last.h,17,256,src.buffer,tmp));
+                    call(Request(Op.studio,last.w,last.h,edge?19:18,level,tmp,last.buffer));
+                    counters.dispatches+=2;
+                }else{
+                    last.cpu=src.cpu.gray.blur(1);
+                    if(edge)last.cpu=last.cpu.edges;
+                    if(level<256)last.cpu=last.cpu.threshold(cast(ubyte)level);
+                }
+                last.ready=true;
+                path.length=end;
+                continue;
+            }
             // Compose exact byte mappings in order. Never cross a cached branch
             // or move a nonlinear operation ahead of a spatial filter.
             ubyte[256] lut = void;
@@ -515,7 +568,7 @@ final class Context {
                         foreach (ref v; lut) v = v > n.level ? 255 : 0;
                     } else if (level == 256 || n.level == 255) level = n.level;
                 }
-                if (!end || n.children > 1 ||
+                if (!end || n.children > 1 || path[end-1].kind==Kind.gaussian ||
                     (path[end-1].kind == Kind.edges && (sobel || mapped || level != 256))) break;
             } while (true);
             auto dst = path[end];
@@ -561,6 +614,8 @@ struct Pipeline {
     }
 
     Pipeline gray() { return append(Kind.gray); }
+    /// Grayscale, Gaussian sigma 1, radius 3. Quantizes before the next filter.
+    Pipeline gaussianBlur() { return append(Kind.gaussian); }
     Pipeline edges() { return append(Kind.edges); }
     Pipeline threshold(ubyte value) { return append(Kind.threshold,value); }
 

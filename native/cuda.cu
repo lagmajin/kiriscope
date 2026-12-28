@@ -14,12 +14,16 @@ struct Filter {
 #include "../shaders/resident.inc"
 #include "../shaders/lk.inc"
 #include "../shaders/pyramid.inc"
+#include "../shaders/recovery.inc"
+#include "../shaders/spatial.inc"
 #undef STUDIO_DST
 #undef TO_UINT
 #undef TO_FLOAT
 };
 __global__ void studioKernel(Filter f,uint *dst){
-  if(f.sobel==14)f.propagateFlow(blockIdx.x*256+threadIdx.x,dst);
+  if(f.sobel>=17)f.spatial(blockIdx.x,blockIdx.y,threadIdx.x,dst);
+  else if(f.sobel>=15)f.recovery(blockIdx.x*256+threadIdx.x,dst);
+  else if(f.sobel==14)f.propagateFlow(blockIdx.x*256+threadIdx.x,dst);
   else if(f.sobel>=9 && f.sobel<=12)f.buildScale(blockIdx.x*256+threadIdx.x,dst);
   else if(f.sobel==8||f.sobel==13)f.lkGroup(blockIdx.x,threadIdx.x,dst);
   else if(f.sobel==7)f.residentPixel(blockIdx.x*256+threadIdx.x,dst);
@@ -55,7 +59,8 @@ struct Device {
   }
   void dispatch(Buffer &a, Buffer &b, Request &r) {
     Filter f{a.ptr, r.w, r.h, r.sobel, r.level};
-    if(r.op==12) studioKernel<<<r.level,256,0,stream>>>(f,b.ptr);
+    if(r.op==12 && r.sobel>=17) studioKernel<<<dim3((r.w+15)/16,(r.h+15)/16),256,0,stream>>>(f,b.ptr);
+    else if(r.op==12) studioKernel<<<r.level,256,0,stream>>>(f,b.ptr);
     else apply<<<dim3((r.w + 15) / 16, (r.h + 15) / 16), dim3(16, 16), 0, stream>>>(
         f, b.ptr);
     check(cudaGetLastError());

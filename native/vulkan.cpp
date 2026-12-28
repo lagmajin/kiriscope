@@ -242,7 +242,7 @@ struct Device {
     cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, *layout, 0, set,
                            {});
     cmd.pushConstants(*layout, compute, 0, sizeof(params), params);
-    cmd.dispatch(sobel >= 2 ? level : (w + 15) / 16, (h + 15) / 16, 1);
+    cmd.dispatch(sobel >= 2 && sobel < 17 ? level : (w + 15) / 16, (h + 15) / 16, 1);
 
     if(r.op!=11)end();
   }

@@ -216,3 +216,13 @@ layer.compose(StudioBlend.color, .73f, &wb, curve, &wheels);
 ```
 
 通常の configure と apply に分けても同じ。補正順序はホワイトバランス、マスターカーブ、3ウェイ、合成。未指定の処理と既定値のホワイトバランス・3ウェイは省く。ステンシルαとシルエットαでは色補正を使わない。同じ設定では制御データを再転送しない。入力は0〜1のストレートRGBA。各モードの丸め差は[検証資料](https://github.com/lagmajin/ArtifactVisionLab/blob/main/experiments/results/tools/rolling_lk.md)を参照。
+
+## Local support, recovery search and mask propagation
+
+Set `PlaneIdentities.localSupport = true` before update to add nine local LK samples with round-trip, neighbor and initial appearance checks. This favors center continuity and can keep an occluded target alive for extra frames. Leave disabled when false acceptance is more costly. Pass an open GPU context to `update(frame, ctx)` to offload descriptor scoring and coarse translation search. Descriptor extraction, geometry, final checks and ID confirmation still run on the host. Rebuild the matching native library and shaders together.
+
+`trackSegmentedPlane(previous, current, corners, mask, observed, 2, ctx)` takes one full-size byte per pixel (0 background, 255 foreground). Use null for an unavailable current observation. The previous mask restricts feature selection. An observation also restricts flow endpoints and clips the projected coverage. Check `.plane.valid` before using the warped mask. Supply masks from the editor or a segmenter. A single homography assumes planar motion.
+
+## Spatial pipeline
+
+`ctx.upload(gray).gaussianBlur.edges.threshold(60).download()` uses a radius-three Gaussian at sigma 1. Keep intermediate nodes lazy for two dispatches. Explicit execution materializes intermediate results. The second pass shares a vertical blur tile including a one-pixel halo for Sobel. GPU paths retain intermediate quantization. CPU and GPU arithmetic near a rounding boundary can flip a threshold decision.

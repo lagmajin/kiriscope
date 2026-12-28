@@ -17,7 +17,7 @@ private bool insideQuad(int x,int y,const(PlanePoint)[] region){
     }
     return inside;
 }
-private Point[] detect(const Image gray,const(PlanePoint)[] region,Context gpu){
+private Point[] detect(const Image gray,const(PlanePoint)[] region,Context gpu,const(ubyte)[] mask=null){
     auto p=gray.pixels;
     int w=gray.width,h=gray.height;
     auto score=new float[p.length];
@@ -35,7 +35,7 @@ private Point[] detect(const Image gray,const(PlanePoint)[] region,Context gpu){
         score[y*w+x]=cast(float)s;
     }
     foreach(y;2..h-2)foreach(x;2..w-2){
-        if(region.length && !insideQuad(x,y,region))score[y*w+x]=0;
+        if((mask.length && !mask[y*w+x]) || (region.length && !insideQuad(x,y,region)))score[y*w+x]=0;
         peak=max(peak,score[y*w+x]);
     }
     Corner[] candidates;
@@ -163,19 +163,24 @@ PlaneResult trackPlaneNative(const Image previous,const Image current,
 /// Extract independent consensus sets in descending discovery order.
 /// All matrices project the same input corners. Order is not a persistent ID.
 PlaneResult[] trackPlanes(const Image previous,const Image current,PlanePoint[4] corners,
-        int limit=3,double tolerance=3,bool restrictToQuad=false,Context gpu=null){
+        int limit=3,double tolerance=3,bool restrictToQuad=false,Context gpu=null,
+        const(ubyte)[] previousMask=null,const(ubyte)[] currentMask=null){
+    auto pixels=cast(size_t)previous.width*previous.height;
+    enforce((!previousMask.length || previousMask.length==pixels) &&
+            (!currentMask.length || currentMask.length==pixels));
     enforce(previous.width==current.width && previous.height==current.height &&
             cast(ulong)previous.width*previous.height<=int.max && limit>0 && limit<=16);
     if(previous.width<16||previous.height<16||!isFinite(tolerance)||tolerance<=0)return null;
     foreach(p;corners)if(!isFinite(p.x)||!isFinite(p.y))return null;
     auto a=previous.gray(),b=current.gray();
-    auto points=detect(a,restrictToQuad?corners[]:null,gpu);
+    auto points=detect(a,restrictToQuad?corners[]:null,gpu,previousMask);
     if(points.length<4)return null;
     auto flow=gpu is null ? opticalFlow(a,b,points,5,3,1.5) : gpu.pyramidFlow(a,b,points);
     double scale=max(a.width,a.height);
     Pair[] pairs;
     foreach(i,r;flow)if(r.found){
         auto p=points[i],q=r.position;
+        if(currentMask.length && !currentMask[cast(size_t)(q.y+0.5)*a.width+cast(size_t)(q.x+0.5)])continue;
         pairs~=Pair(Point(p.x/scale,p.y/scale),Point(q.x/scale,q.y/scale));
     }
     PlaneResult[] result;
@@ -304,6 +309,55 @@ struct PlaneIdentity {
 final class PlaneIdentities {
     private alias Quad=PlanePoint[4];
     bool allowProjective=true;
+    /// Enable local motion support for deforming or partly out-of-frame regions.
+    bool localSupport;
+    private static bool support(ref Entry e,const Image im,Context gpu,out Quad q,out double quality){
+        auto old=e.last.corners;
+        Point center;
+        foreach(p;old){center.x+=p.x/4;center.y+=p.y/4;}
+        if(center.x<7||center.x>=im.width-7||center.y<7||center.y>=im.height-7)return false;
+        Point[] seeds=[center];
+        foreach(y;-1..2)foreach(x;-1..2)if(x||y){
+            auto p=Point(center.x+5*x,center.y+5*y);
+            if(p.x>=6&&p.y>=6&&p.x<im.width-7&&p.y<im.height-7)seeds~=p;
+        }
+        auto prev=e.anchor.previous;
+        auto flow=gpu is null?opticalFlow(prev,im,seeds,5,3,1.5):gpu.pyramidFlow(prev,im,seeds);
+        double[] xs,ys;
+        foreach(i,r;flow)if(r.found){
+            xs~=r.position.x-seeds[i].x;ys~=r.position.y-seeds[i].y;
+        }
+        if(xs.length<3)return false;
+        sort(xs);sort(ys);
+        double dx=xs[$/2],dy=ys[$/2];
+        if(flow[0].found && abs(flow[0].position.x-center.x-dx)+abs(flow[0].position.y-center.y-dy)<3){
+            dx=flow[0].position.x-center.x;
+            dy=flow[0].position.y-center.y;
+        }
+        double a=0,b=0,aa=0,bb=0,ab=0;
+        foreach(y;-5..6)foreach(x;-5..6){
+            auto u=pixel(prev,PlanePoint(cast(float)(center.x+x),cast(float)(center.y+y)));
+            auto v=pixel(im,PlanePoint(cast(float)(center.x+x+dx),cast(float)(center.y+y+dy)));
+            if(u<0||v<0)return false;
+            a+=u;b+=v;aa+=u*u;bb+=v*v;ab+=u*v;
+        }
+        aa-=a*a/121;bb-=b*b/121;
+        if(aa<484||bb<484)return false;
+        quality=(ab-a*b/121)/sqrt(aa*bb);
+        if(quality<0.70)return false;
+        // Guard against gradual template drift, including false matches on occluders.
+        Point initialCenter;
+        foreach(p;e.initial){initialCenter.x+=p.x/4;initialCenter.y+=p.y/4;}
+        Feature key,now;
+        if(!describe(e.templateImage,initialCenter,1,0,key) ||
+           !describe(im,Point(center.x+dx,center.y+dy),1,0,now))return false;
+        double corr=0;
+        foreach(k;0..49)corr+=key.values[k]*now.values[k];
+        if(corr<0.42)return false;
+        q=old;
+        foreach(ref p;q){p.x+=dx;p.y+=dy;}
+        return true;
+    }
     private struct Feature {
         Point center;
         float[49] values;
@@ -325,7 +379,7 @@ final class PlaneIdentities {
         foreach(ref v;result.values)v=cast(float)((v-sum/49)*inv);
         return true;
     }
-    private static double projectiveSearch(ref Entry e,const Image im,ref Quad proposal){
+    private static double projectiveSearch(ref Entry e,const Image im,ref Quad proposal,Context gpu){
         import std.math : cos,sin,PI;
         Feature[] target;
         foreach(p;detect(im,null,null)){
@@ -337,7 +391,30 @@ final class PlaneIdentities {
         best[]=-1;runner[]=-1;
         auto match=new int[best.length];
         match[]=-1;
-        foreach(angle;[-24,-12,0,12,24])foreach(size;[0.82,1.0,1.2]){
+        if(gpu !is null){
+            if(!e.variants.length){
+                e.variants=new float[e.features.length*735];
+                e.variants[]=0;
+                size_t pose=0;
+                foreach(angle;[-24,-12,0,12,24])foreach(size;[0.82,1.0,1.2]){
+                    double c=cos(angle*PI/180)/size,s= -sin(angle*PI/180)/size;
+                    foreach(i,p;e.features){
+                        Feature f;
+                        auto k=(i*15+pose)*49;
+                        if(describe(e.templateImage,p,c,s,f))e.variants[k..k+49]=f.values[];
+                    }
+                    pose++;
+                }
+            }
+            float[] flat=new float[target.length*49];
+            foreach(j,ref t;target)flat[j*49..j*49+49]=t.values[];
+            auto scores=gpu.recoveryMatches(e.variants,flat);
+            foreach(i;0..best.length)foreach(j;0..target.length){
+                float d=scores[i*target.length+j];
+                if(d>best[i]){runner[i]=best[i];best[i]=d;match[i]=cast(int)j;}
+                else if(d>runner[i])runner[i]=d;
+            }
+        }else foreach(angle;[-24,-12,0,12,24])foreach(size;[0.82,1.0,1.2]){
             double c=cos(angle*PI/180)/size,s= -sin(angle*PI/180)/size;
             foreach(i,p;e.features){
                 Feature f;
@@ -393,6 +470,7 @@ final class PlaneIdentities {
         Quad initial,pending;
         Image templateImage;
         Point[] features;
+        float[] variants;
         double[64] pattern;
         double energy=0;
     }
@@ -430,7 +508,7 @@ final class PlaneIdentities {
         foreach(i,p;a)d+=abs(p.x-b[i].x)+abs(p.y-b[i].y);
         return d/4;
     }
-    private static double search(ref Entry e,const Image im,out Quad candidate){
+    private static double search(ref Entry e,const Image im,out Quad candidate,Context gpu){
         // Integer translations preserve all lattice offsets. Use the original
         // template, never a patch seen while hidden.
         import std.math : floor,ceil;
@@ -442,9 +520,20 @@ final class PlaneIdentities {
         int y0=cast(int)ceil(-top),y1=cast(int)floor(im.height-1-bottom);
         double best=-1,second=-1;
         int bx=0,by=0;
+        float[] grid;
+        if(gpu !is null && x1>=x0 && y1>=y0){
+            float[192] samples;
+            foreach(i;0..64){
+                auto p=samplePoint(e.initial,i);
+                samples[3*i]=p.x+x0;samples[3*i+1]=p.y+y0;
+                samples[3*i+2]=cast(float)(e.pattern[i]/sqrt(e.energy));
+            }
+            grid=gpu.recoveryGrid(im,samples,(x1-x0)/2+1,(y1-y0)/2+1);
+        }
+        size_t gi;
         for(int y=y0;y<=y1;y+=2)for(int x=x0;x<=x1;x+=2){
             auto q=shift(e.initial,x,y);
-            double s=score(e,im,q);
+            double s=grid.length?grid[gi++]:score(e,im,q);
             if(s>best){
                 if(abs(x-bx)+abs(y-by)>8)second=best;
                 best=s;bx=x;by=y;
@@ -498,11 +587,25 @@ final class PlaneIdentities {
                         proposals[i]=step.corners;r.state=PlaneState.visible;
                     }
                 }
+                if(localSupport){
+                    Quad local;
+                    double quality;
+                    if(support(e,im,gpu,local,quality)){
+                        proposals[i]=local;
+                        if(r.state==PlaneState.visible){
+                            foreach(j,ref p;proposals[i]){
+                                p.x+=0.2f*(step.corners[j].x-p.x);p.y+=0.2f*(step.corners[j].y-p.y);
+                            }
+                        }
+                        trials[i].previous=im;trials[i].current=proposals[i];
+                        r.similarity=quality;r.state=PlaneState.visible;
+                    }
+                }
             }else{
-                r.similarity=search(e,im,proposals[i]);
+                r.similarity=search(e,im,proposals[i],gpu);
                 if(allowProjective && r.similarity<0.98){
                     Quad alternative;
-                    double geometric=projectiveSearch(e,im,alternative);
+                    double geometric=projectiveSearch(e,im,alternative,gpu);
                     if(geometric>=0.84 && geometric>r.similarity){
                         proposals[i]=alternative;
                         r.similarity=geometric;
@@ -560,4 +663,56 @@ unittest {
     foreach(i;0..8)assert(anchor.updateAdaptive(pattern).valid);
     assert(anchor.attempted && anchor.corrected && anchor.nextInterval==12);
     assert(!anchor.updateAdaptive(blank).valid && anchor.nextInterval==2);
+}
+
+
+
+
+
+/// Masks are 8-bit label selections: nonzero means foreground. The returned
+/// coverage is bilinearly warped, optionally clipped to a fresh segmentation.
+struct SegmentedPlane {
+    PlaneResult plane;
+    ubyte[] coverage;
+}
+SegmentedPlane trackSegmentedPlane(const Image previous,const Image current,
+        PlanePoint[4] corners,const(ubyte)[] mask,const(ubyte)[] observed=null,
+        double tolerance=2,Context gpu=null){
+    enforce(mask.length && mask.length==cast(size_t)previous.width*previous.height);
+    auto models=trackPlanes(previous,current,corners,1,tolerance,false,gpu,mask,observed);
+    if(!models.length)return SegmentedPlane.init;
+    auto m=models[0].matrix;
+    // Adjugate suffices for homogeneous coordinates.
+    double[9] inv=[m[4]-m[5]*m[7],m[2]*m[7]-m[1],m[1]*m[5]-m[2]*m[4],
+                   m[5]*m[6]-m[3],m[0]-m[2]*m[6],m[2]*m[3]-m[0]*m[5],
+                   m[3]*m[7]-m[4]*m[6],m[1]*m[6]-m[0]*m[7],m[0]*m[4]-m[1]*m[3]];
+    if(abs(m[0]*inv[0]+m[1]*inv[3]+m[2]*inv[6])<1e-10)return SegmentedPlane.init;
+    auto output=new ubyte[mask.length];
+    int w=previous.width,h=previous.height;
+    foreach(y;0..h)foreach(x;0..w){
+        if(observed.length && !observed[y*w+x])continue;
+        double z=inv[6]*x+inv[7]*y+inv[8];
+        if(abs(z)<1e-10)continue;
+        double u=(inv[0]*x+inv[1]*y+inv[2])/z,v=(inv[3]*x+inv[4]*y+inv[5])/z;
+        if(!(u>=0 && v>=0 && u<=w-1 && v<=h-1))continue;
+        int i=cast(int)u,j=cast(int)v,l=j*w+i,b=min(j+1,h-1)*w+i,r=i<w-1?1:0;
+        u-=i;v-=j;
+        output[y*w+x]=cast(ubyte)(0.5+(1-v)*((1-u)*mask[l]+u*mask[l+r])+
+                                          v*((1-u)*mask[b]+u*mask[b+r]));
+    }
+    return SegmentedPlane(models[0],output);
+}
+
+unittest {
+    import std.exception : assertThrown;
+    auto im=Image(64,64);
+    PlanePoint[4] corners;
+    assertThrown(trackSegmentedPlane(im,im,corners,[cast(ubyte)1]));
+    auto mask=new ubyte[64*64];
+    assert(!trackSegmentedPlane(im,im,corners,mask).plane.valid);
+    uint seed=3;
+    foreach(ref p;im.pixels){seed=seed*1664525+1013904223;p=cast(ubyte)(seed>>24);}
+    foreach(i;12..52)mask[i*64+12..i*64+52]=255;
+    auto r=trackSegmentedPlane(im,im,corners,mask,mask);
+    assert(r.plane.valid && r.coverage==mask);
 }
