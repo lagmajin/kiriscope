@@ -294,7 +294,12 @@ __global__ void adaptivePatch(const unsigned char* ref,const unsigned char* prev
             min(first,learned)+3*(abs(dx)+abs(dy));
         if(mode==13&&p.z)cost=recent+min(learned,1100)/3+6*(abs(dx)+abs(dy));
         if(mode==14&&p.z)cost=recent+min(learned,1100)/8+4*(abs(dx)+abs(dy));
-        if(mode==15&&p.z)cost=recent+min(learned,1100)/5+9*(abs(dx)+abs(dy));
+        if(mode>=15&&p.z)cost=recent+min(learned,1100)/5+9*(abs(dx)+abs(dy));
+        if(!p.z&&mode>=16){
+            // Re-rank using the weaker reference as corroboration.
+            int disagreement=abs(first-learned);
+            cost+=disagreement/(mode==16?8:mode==17?4:2);
+        }
         if(mode==10&&p.z)cost+=min(first,1000)/8;
         if(!p.z&&mode>=7&&mode<=8){
             // Coarse context outside the 7x7 core penalizes accidental local matches.
@@ -434,4 +439,16 @@ EXPORT int kiriMotion14Stream(PatchRing** state,const unsigned char* pixels,int 
 
 EXPORT int kiriMotion15Stream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
     return anchorImpl(state,pixels,w,h,rows,count,15);
+}
+
+EXPORT int kiriConsensus16Stream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+    return anchorImpl(state,pixels,w,h,rows,count,16);
+}
+
+EXPORT int kiriConsensus17Stream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+    return anchorImpl(state,pixels,w,h,rows,count,17);
+}
+
+EXPORT int kiriConsensus18Stream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+    return anchorImpl(state,pixels,w,h,rows,count,18);
 }

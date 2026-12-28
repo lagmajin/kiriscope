@@ -1125,3 +1125,18 @@ unittest{
     assert(recentAppearance(h[1],h,1)==.5);
     assert(recentAppearance(h[1],h,0)==1);
 }
+
+/// Return the newest consecutive slice ending before the withheld interval.
+float[][] archivedAppearance(float[][] history,int[] stamps,int now,int gap,int count=5){
+    import std.exception : enforce;
+    enforce(gap>=0&&count>0&&history.length==stamps.length);
+    size_t end=history.length;
+    while(end&&long(now)-stamps[end-1]<=gap)--end;
+    if(end<count)return null;
+    return history[end-count..end];
+}
+unittest{
+    float[][] h=[[0f],[1f],[2f]];
+    assert(archivedAppearance(h,[1,3,10],11,7,2)==h[0..2]);
+    assert(!archivedAppearance(h,[1,3,10],11,8,2).length);
+}

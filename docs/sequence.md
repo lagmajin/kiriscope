@@ -340,3 +340,11 @@ For a 16-frame online window with 8 new frames, write the encoder output into th
 - cleanGlass uses a binary mask. At 256 square, try filling enclosed holes up to 256 pixels before removing components smaller than 64 pixels. Inspect individual false positives. voteGlass counts eight neighbours. glassUnion accepts independent logit thresholds.
 - recentAppearance weights chronological observations by decay raised to age. Zero uses only the last vector. This score assumes fresh track history.
 - strandResidual filters the correction at corresponding pixels. Pass zero retention on reset. Avoid automatic use across clips where edge error rises.
+
+### Reviewing candidates after a gap
+
+- For the CoTracker prototype a shape-keyed LRU reduces repeat captures at the cost of extra static buffers. Capture and replay stay in the PyTorch harness. Measure end-to-end before changing defaults.
+- kiriConsensus16Stream, kiriConsensus17Stream and kiriConsensus18Stream use the motion-15 tracker. During recovery they add one eighth, one quarter or one half of the absolute difference between initial and learned patch costs. The first option preserved first-frame recovery in the Lab trial.
+- verifyGlass checks newly filled pixels against either CNN logit. Test a floor of −0.45 after cleanGlass(mask, 256, 16, 256, true) on the Lab masks. The threshold depends on model calibration.
+- archivedAppearance expects sorted timestamps. It excludes the most recent gap frames and the current frame. Use recentAppearance on a nonempty result. Long gaps need explicit rejection and independent ID labels for validation.
+- strandChoice compares edge and temporal errors from annotated calibration frames. Supply the bypass first. A correction must reduce both errors to qualify. Without annotations retain bypass.

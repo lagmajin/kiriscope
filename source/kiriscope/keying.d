@@ -1613,3 +1613,33 @@ unittest{
     ubyte[] a=[0,0,0,0,1,0,0,0,0];
     assert(!voteGlass(a,3,2,6)[4]&&a[4]);
 }
+
+/// Veto unsupported additions while preserving the component removal decision.
+ubyte[] verifyGlass(const(ubyte)[] original,const(ubyte)[] proposed,
+                    const(float)[] a,const(float)[] b,float floorScore){
+    enforce(original.length==proposed.length&&a.length==b.length&&a.length==original.length);
+    auto result=proposed.dup;
+    foreach(i,ref v;result)if(!original[i]&&!(a[i]>=floorScore||b[i]>=floorScore))v=0;
+    return result;
+}
+unittest{
+    ubyte[] a=[1,0,0],b=[1,1,1];
+    assert(verifyGlass(a,b,[-3f,-3f,-1f],[-2f,-3f,-3f],-2)==[1,0,1]);
+}
+
+/// Compare both validation losses against no correction. Index zero is baseline.
+size_t strandChoice(const(double[2])[] errors){
+    enforce(errors.length>0);
+    size_t best;
+    double gain=0;
+    foreach(i,e;errors){
+        if(e[0]>=errors[0][0]||e[1]>=errors[0][1])continue;
+        double g=min(1-e[0]/errors[0][0],1-e[1]/errors[0][1]);
+        if(g>gain){gain=g;best=i;}
+    }
+    return best;
+}
+unittest{
+    double[2][] losses=[[1.,1.],[1.1,.5],[.95,.95],[.99,.7]];
+    assert(strandChoice(losses)==2&&strandChoice(losses[0..2])==0);
+}
