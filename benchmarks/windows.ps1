@@ -8,11 +8,11 @@ New-Item -ItemType Directory -Force build | Out-Null
 nvcc "-arch=$Arch" -std=c++17 -O3 -shared native/cuda.cu -o build/kiri_cuda.dll
 if($LASTEXITCODE){throw "CUDA build failed"}
 function Build-KiriTest($program,$src,$extra=@()){
-    ldc2 -O -Isource $src @extra source/kiriscope/package.d source/kiriscope/tracking.d source/kiriscope/compute.d "$Prefix/lib/libpng16.lib" "--of=build/$program.exe"
+    ldc2 -O -Isource $src @extra (Get-ChildItem source/kiriscope/*.d).FullName "$Prefix/lib/libpng16.lib" "--of=build/$program.exe"
     if($LASTEXITCODE){throw "$program build failed"}
 }
 Build-KiriTest test-track tests/tracking.d
-Build-KiriTest test-compute tests/compute.d @("source/kiriscope/sequence.d")
+Build-KiriTest test-compute tests/compute.d
 Build-KiriTest effects benchmarks/effects.d
 Build-KiriTest test-video tests/video.d
 ./build/test-video.exe build/kiri_cuda.dll

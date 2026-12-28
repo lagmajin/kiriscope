@@ -53,6 +53,25 @@ void main(string[] args) {
         ctx.reset();
         assertThrown(pipe.download(dst));
     }
+    import kiriscope : Mat8;
+    foreach(c;[3,4]){
+        auto backing=Mat8(19,11,c);
+        backing.fill(79);
+        auto tile=backing.roi(2,1,13,9);
+        auto pipeline=ctx.video(13,9,c);
+        auto lut=ColorCurve.identity();
+        foreach(i,ref p;lut.map[0])p=cast(ubyte)(255-i);
+        pipeline.upload(tile).curve(lut).downloadTo(tile);
+        foreach(y;0..11)foreach(x;0..19){
+            bool inside=x>=2 && x<15 && y>=1 && y<10;
+            assert(backing[y,x,0]==(inside?176:79));
+            assert(backing[y,x,c-1]==79);
+        }
+        Mat8 packed;
+        pipeline.upload(tile.clone()).downloadTo(packed);
+        assert(packed.pixels==tile.clone().pixels);
+        assertThrown(pipeline.upload(backing));
+    }
     auto rgba=ctx.video(3,1);
     ubyte[] edge=[255,0,0,0, 0,0,255,255, 255,0,0,0];
     auto result=edge.dup;

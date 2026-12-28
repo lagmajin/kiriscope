@@ -1,5 +1,10 @@
 module kiriscope;
 
+public import kiriscope.mat;
+public import kiriscope.imgproc;
+public import kiriscope.geometry;
+public import kiriscope.regions;
+
 public import kiriscope.tracking;
 public import kiriscope.sequence;
 public import kiriscope.memory;
@@ -37,6 +42,12 @@ struct Image {
     @property const(ubyte)[] pixels() const { return data; }
 
     private void check() const { enforce(data.length, "Empty image"); }
+
+    /// Mutable zero-copy view, retaining the original backing array.
+    Mat8 asMat() {
+        enforce(w<=int.max && h<=int.max);
+        return Mat8.wrap(data,cast(int)w,cast(int)h,cast(int)c);
+    }
 
     Image gray() const {
         check();
@@ -167,6 +178,37 @@ Image loadPNG(string path) {
     return dst;
 }
 
+Image toImage(const Mat8 src) {
+    enforce(src.channels==1 || src.channels==3,"Convert to gray or RGB first");
+    auto dst=Image(src.width,src.height,src.channels);
+    auto v=dst.asMat();
+    src.copyTo(v);
+    return dst;
+}
+
+/// Read PNG as gray, gray-alpha, RGB or RGBA. Default keeps alpha.
+Mat8 readPNG(string path,int channels=4) {
+    enforce(channels>=1 && channels<=4);
+    Png png;
+    scope(exit) png_image_free(&png);
+    enforce(png_image_begin_read_from_file(&png,path.toStringz),png.error());
+    enforce(png.width<=int.max && png.height<=int.max);
+    png.format=channels-1;
+    auto dst=Mat8(cast(int)png.width,cast(int)png.height,channels);
+    ubyte[3] black;
+    enforce(png_image_finish_read(&png,black.ptr,dst.pixels.ptr,0,null),png.error());
+    return dst;
+}
+
+void writePNG(const Mat8 src,string path) {
+    enforce(!src.empty && src.stride<=int.max);
+    Png png;
+    scope(exit) png_image_free(&png);
+    png.width=src.width;png.height=src.height;png.format=src.channels-1;
+    enforce(png_image_write_to_file(&png,path.toStringz,0,src.row(0).ptr,
+            cast(int)src.stride,null),png.error());
+}
+
 // libpng 1.6 simplified API (png_image, version 1).
 private struct Png {
     void* opaque;
@@ -228,4 +270,22 @@ unittest {
     assert(loadPNG(path).pixels == a.pixels);
     a.gray.savePNG(path);
     assert(loadPNG(path).pixels == [76,76,76,18,18,18]);
+}
+
+unittest {
+    import std.file : tempDir,remove;
+    import std.path : buildPath;
+    import std.uuid : randomUUID;
+    auto a=Image(5,3,3);
+    a.asMat[1,2,0]=143;
+    assert(a.pixels[21]==143);
+    assert(a.asMat.toImage.pixels==a.pixels);
+    foreach(c;1..5){
+        auto v=Mat8(11,6,c).roi(2,1,7,4);
+        foreach(y;0..4)foreach(i,ref p;v.row(y))p=cast(ubyte)(y*49+i*7);
+        auto path=buildPath(tempDir,randomUUID().toString~".png");
+        v.writePNG(path);
+        scope(exit)remove(path);
+        assert(readPNG(path,c).pixels==v.clone().pixels);
+    }
 }

@@ -8,7 +8,7 @@ $env:PATH="$PWD/build/cvgpu/bin;$env:CUDA_PATH/bin/x64;$env:CUDA_PATH/bin;$Prefi
 if ((Get-Item $InputRgb).Length -ne 373248000) { throw "Expected 60 RGB frames of 1080x1920" }
 cl /nologo /std:c++17 /EHsc /MD /O2 /LD /Ibuild/cvgpu /Ibuild/cvsrc/modules/core/include /Ibuild/cvsrc/modules/imgproc/include /Ibuild/extra/modules/cudaarithm/include /Ibuild/extra/modules/cudafilters/include benchmarks/cuda_reference.cpp /Fobuild/cuda_reference.obj /link /LIBPATH:build/cvgpu/lib opencv_core4130.lib opencv_cudaarithm4130.lib opencv_cudafilters4130.lib /OUT:build/cuda_ref.dll /IMPLIB:build/cuda_ref.lib
 if($LASTEXITCODE){throw "OpenCV CUDA adapter build failed"}
-ldc2 -O -Isource --d-version=CVcuda benchmarks/video.d build/cuda_ref.lib source/kiriscope/package.d source/kiriscope/tracking.d source/kiriscope/compute.d "$Prefix/lib/libpng16.lib" --of=build/compare-cuda.exe
+ldc2 -O -Isource --d-version=CVcuda benchmarks/video.d build/cuda_ref.lib (Get-ChildItem source/kiriscope/*.d).FullName "$Prefix/lib/libpng16.lib" --of=build/compare-cuda.exe
 if($LASTEXITCODE){throw "Benchmark build failed"}
 $names=@{vulkan='vk';directX12='dx12';cuda='cuda'}
 foreach ($backend in $Backends) {

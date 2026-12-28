@@ -1,6 +1,17 @@
 # Kiriscope
 
-D言語でPNG画像を処理する小さなライブラリです。OpenCVに依存せず、画素処理はDで実装しています。PNGの入出力にはlibpng 1.6を使います。
+D言語の画像・動画処理ライブラリです。CPUの画像処理はDで実装し、PNG入出力にはlibpng 1.6を使います。OpenCVは比較用で、本体へのリンクは不要です。
+
+[画像処理基盤とAPI](docs/foundation.md) ・ [領域解析のサンプル](examples/regions.d) ・ [OpenCVとの実測比較](benchmarks/foundation.csv)
+
+```d
+import kiriscope;
+
+auto rgba = readPNG("input.png");
+auto gray = rgba.cvtColor(ColorConversion.rgbToGray);
+auto edges = gray.gaussianBlur(3, 1.0).canny(50, 120);
+edges.writePNG("edges.png");
+```
 
 ## クイックスタート
 

@@ -1,5 +1,7 @@
 module kiriscope.compute;
 
+import kiriscope.mat : Mat8;
+
 import kiriscope.studiofx : StudioWhite,StudioBlend;
 import kiriscope : Image, Point, Kalman2D, TemplateMatch, FlowResult;
 import std.math : isFinite, abs;
@@ -743,6 +745,30 @@ final class VideoPipeline {
         checkFrame();
         enforce(n == size_t(job.w)*job.h*job.channels, "Wrong frame byte count");
     }
+    private Mat8 stagingMat;
+
+    /// Pitched views use a reusable staging image. Packed images pass through directly.
+    VideoPipeline upload(const Mat8 image) {
+        checkFrame();
+        enforce(image.width==job.w && image.height==job.h && image.channels==job.channels,
+                "Video frame shape mismatch");
+        if(image.continuous)return upload(image.pixels);
+        image.copyTo(stagingMat);
+        return upload(stagingMat.pixels);
+    }
+
+    void downloadTo(ref Mat8 image) {
+        checkFrame();
+        enforce(loaded,"Upload a frame first");
+        image.create(job.w,job.h,job.channels);
+        if(image.continuous)download(image.pixels);
+        else{
+            stagingMat.create(job.w,job.h,job.channels);
+            download(stagingMat.pixels);
+            stagingMat.copyTo(image);
+        }
+    }
+
     VideoPipeline upload(const(ubyte)[] data) {
         checkSize(data.length);
         job.host = cast(ubyte*)data.ptr;
