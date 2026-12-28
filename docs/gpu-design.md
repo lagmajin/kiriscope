@@ -27,7 +27,7 @@ sudo apt install g++ libvulkan-dev mesa-vulkan-drivers glslang-tools spirv-tools
 Windowsではx64 Native Tools Command PromptでDXCをPATHに追加して `build-dx12.cmd` を実行します。生成物は `build/kiri_dx12.dll` です。Shader Model 6.0対応デバイスを使用してください。D側のテストはLDCとlibpng16のインポートライブラリが利用できる状態で実行します。
 
 ```bat
-ldc2 -oq -Isource tests\compute.d source\kiriscope\package.d source\kiriscope\compute.d png16.lib -of=build\check.exe
+ldc2 -oq -Isource tests\compute.d source\kiriscope\package.d source\kiriscope\tracking.d source\kiriscope\compute.d png16.lib -of=build\check.exe
 build\check.exe directX12 build\kiri_dx12.dll
 ```
 

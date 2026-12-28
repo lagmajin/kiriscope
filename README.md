@@ -41,7 +41,23 @@ void main() {
 - `edges()` はグレースケールのSobel勾配の大きさを255で打ち切ります。
 - `otsuLevel()` はクラス間分散を最大にするしきい値を返します。単色では0です。`threshold(level)` は明るさがlevelを超える画素を255、それ以外を0にします。
 
-初版は静止画の基本処理が対象です。OpenCVのAPI互換、動画、カメラ、特徴点マッチングには対応していません。
+## フレーム間の点追跡
+
+`import kiriscope;` で次のCPU用APIを利用できます。座標は左上の画素中心が (0,0)、右向きがx、下向きがyです。RGB画像は濃淡に変換します。
+
+- `Kalman2D(Point(x,y))` は等速モデルの2次元フィルタです。1フレームにつき1回 `predict()` を呼び、観測できたときだけ `correct(point)` で更新します。時間刻み1、加速度と観測の分散は各1です。`searchRadius` は位置の標準偏差σから ceil(12+3σ) を求め、16〜64 pxに制限します。
+- `matchTemplate(previous, current, anchor, center, radius = 48, half = 10, threshold = 0.8, margin = 0.08)` は前画像のanchor周辺を現画像のcenterから各軸±radiusで探します。中心は整数に丸め、既定の窓は21×21です。平均を引いた正規化相関の最大値と、ピーク近傍を除いた次点との差で判定します。窓が欠ける位置は除外し、参照窓の標準偏差が4未満なら棄却します。採用には `found` を確認してください。
+- `opticalFlow(previous, current, points, radius = 7, levels = 2, maxError = 1)` は同じ寸法の画像を使う疎なLucas–Kanade法です。既定は15×15の窓、原寸と最大2段の縮小画像、往復誤差1 px以下です。戻り値は入力点順で、窓が境界をまたぐ場合、勾配不足、非収束、往復不一致では `found` がfalseになり元の座標を返します。往復計算が完了しなかったときの `roundTripError` はNaNです。複数点はまとめて渡すと画像ピラミッドを共有できます。
+
+[連番PNGの例](examples/track.d) は点が見つからない間、最後に採用した参照画像を保持します。再捕捉は単一テンプレートで、反復模様や遮蔽で誤ることがあります。Linuxでは先に上記のライブラリをビルドしてください。
+
+~~~sh
+mkdir -p build
+ldc2 -Isource examples/track.d libkiriscope.a -L-lpng16 -of=build/track
+build/track 120 80 frame000.png frame001.png frame002.png
+~~~
+
+動画のデコード、カメラ入力、特徴点検出、OpenCV API互換は対象外です。追跡機能はD APIのみで利用できます。
 
 ## GPUでの実行（実験的）
 

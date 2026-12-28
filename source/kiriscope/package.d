@@ -1,5 +1,7 @@
 module kiriscope;
 
+public import kiriscope.tracking;
+
 import std.algorithm : min, max, clamp;
 import std.exception : enforce;
 import std.math : sqrt, round, exp, ceil;
