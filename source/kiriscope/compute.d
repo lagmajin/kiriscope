@@ -285,6 +285,50 @@ final class Context {
         void restart(){index=0;}
     }
     PatchStream patchStream(uint w,uint h,uint count){return new PatchStream(w,h,count);}
+    /// 11x11 sparse LK, up to four pyramid levels, forward/backward validation.
+    FlowResult[] planeFlow(const Image previous,const Image current,const(Point)[] points,double maxError=1.5){
+        import kiriscope.tracking : pyramid;
+        import core.stdc.string : memcpy;
+        import std.algorithm : max;
+        enforce(!closed && run !is null && points.length<=65535 && isFinite(maxError) && maxError>=0);
+        enforce(previous.width==current.width && previous.height==current.height &&
+                previous.width>=14 && previous.height>=14 &&
+                cast(ulong)previous.width*previous.height<=1u<<26);
+        if(!points.length)return null;
+        auto a=pyramid(previous,3,5),b=pyramid(current,3,5);
+        size_t words=20+points.length*2;
+        foreach(im;a)words+=2*((im.pixels.length+3)/4);
+        auto data=studioBuffer(max(words,points.length*4));
+        data[0]=cast(uint)points.length;data[1]=cast(uint)a.length;
+        auto packed=cast(float[])data[];
+        foreach(i,p;points){
+            enforce(isFinite(p.x)&&isFinite(p.y)&&abs(p.x)<1e8&&abs(p.y)<1e8);
+            packed[20+2*i]=cast(float)p.x;packed[21+2*i]=cast(float)p.y;
+        }
+        uint offset=20+2*data[0];
+        foreach(i,im;a){
+            auto k=4+4*i;
+            data[k]=im.width;data[k+1]=im.height;
+            foreach(j,frame;[im,b[i]]){
+                data[k+2+j]=offset;
+                memcpy(data.ptr+offset,frame.pixels.ptr,frame.pixels.length);
+                offset+=cast(uint)((frame.pixels.length+3)/4);
+            }
+        }
+        auto output=new float[points.length*4];
+        studioDispatch(data,output,8);
+        auto result=new FlowResult[points.length];
+        foreach(i,ref r;result){
+            auto k=4*i;
+            r.position=points[i];
+            if(output[k+3]!=1)continue;
+            r.roundTripError=output[k+2];
+            if(r.roundTripError<=maxError && isFinite(output[k]) && isFinite(output[k+1]))
+                r=FlowResult(Point(output[k],output[k+1]),r.roundTripError,true);
+        }
+        return result;
+    }
+
     private void studioDispatch(uint[] data,float[] output,uint kind){
         enforce(!closed && run !is null && data[0]<=65535*256 && output.length<=data.length);
         uint words=cast(uint)data.length;
@@ -293,7 +337,7 @@ final class Context {
         auto b=acquire(words,1);
         scope(exit)foreach(ref slot;pool)if(slot.ptr==b)slot.busy=false;
         call(Request(Op.upload,words,1,0,0,null,a,data.ptr));
-        call(Request(Op.studio,words,1,kind,(data[0]+255)/256,a,b));
+        call(Request(Op.studio,words,1,kind,kind==8?data[0]:(data[0]+255)/256,a,b));
         call(Request(Op.download,cast(uint)output.length,1,0,0,b,null,cast(uint*)output.ptr));
         counters.uploads++;counters.dispatches++;counters.downloads++;
     }
@@ -660,6 +704,86 @@ final class VideoPipeline {
         job.host = data.ptr;
         scope(exit) job.host = null;
         dispatch(1);
+        ctx.counters.downloads++;
+    }
+}
+
+/// Float RGBA device layers. Only upload or download crosses the image boundary.
+final class ResidentGrade {
+    import kiriscope.studiofx : StudioCurve,StudioWheels;
+    private Context ctx;
+    private ulong generation;
+    private void* fg;
+    private void* bg;
+    private uint words;
+    private uint[64] config;
+    private bool hasBase,hasTop,configured;
+    private uint[] staging;
+
+    this(Context owner,uint pixels){
+        enforce(owner !is null && !owner.closed && owner.run !is null && pixels>0 && pixels<=65535*256);
+        ctx=owner;generation=ctx.generation;
+        words=64+4*pixels;
+        config[0]=pixels;
+        fg=ctx.acquire(words,1);
+        bg=ctx.acquire(words,1);
+    }
+    private void check(){
+        enforce(!ctx.closed && generation==ctx.generation,"Expired resident grade");
+    }
+    void base(const(float)[] rgba){
+        check();enforce(rgba.length==words-64);
+        ctx.call(Request(Op.upload,words-64,1,0,0,null,bg,cast(uint*)rgba.ptr));
+        ctx.counters.uploads++;
+        hasBase=true;
+    }
+    void foreground(const(float)[] rgba){
+        import core.stdc.string : memcpy;
+        check();enforce(rgba.length==words-64);
+        if(!staging.length)staging.length=words;
+        staging[0..64]=config[];
+        memcpy(staging.ptr+64,rgba.ptr,rgba.length*4);
+        ctx.call(Request(Op.upload,words,1,0,0,null,fg,staging.ptr));
+        ctx.counters.uploads++;
+        hasTop=true;
+    }
+    void configure(StudioBlend mode,float opacity,StudioWhite* white=null,
+                   StudioCurve curve=StudioCurve.init,StudioWheels* wheels=null){
+        check();
+        enforce(mode==StudioBlend.normal||mode==StudioBlend.multiply||mode==StudioBlend.screen);
+        enforce(opacity>=0 && opacity<=1 && curve.points.length<=20);
+        curve.validate();
+        uint[64] next;
+        auto p=cast(float[])next[];
+        next[0]=config[0];p[6]=opacity;next[7]=mode;
+        if(white){
+            next[9]|=1;p[1..4]=white.gain[];p[4]=white.tint;p[5]=white.brightness;
+        }
+        if(wheels){
+            foreach(g;wheels.gamma)enforce(g>0 && isFinite(g));
+            next[9]|=2;p[10..13]=wheels.lift[];p[13..16]=wheels.gamma[];p[16..19]=wheels.gain[];
+            p[19]=wheels.saturation;p[20]=wheels.contrast;p[21]=wheels.brightness;
+        }
+        next[8]=cast(uint)curve.points.length;
+        foreach(i,q;curve.points){
+            p[24+2*i]=cast(float)q.x;p[25+2*i]=cast(float)q.y;
+            enforce(isFinite(p[24+2*i]) && isFinite(p[25+2*i]) && (!i||p[24+2*i]>p[22+2*i]));
+        }
+        if(hasTop){
+            ctx.call(Request(Op.upload,64,1,0,0,null,fg,next.ptr));
+            ctx.counters.uploads++;
+        }
+        config=next;
+        configured=true;
+    }
+    void apply(){
+        check();enforce(hasBase && hasTop && configured);
+        ctx.call(Request(Op.studio,words,1,7,(config[0]+255)/256,fg,bg));
+        ctx.counters.dispatches++;
+    }
+    void download(float[] rgba){
+        check();enforce(hasBase && rgba.length==words-64);
+        ctx.call(Request(Op.download,words-64,1,0,0,bg,null,cast(uint*)rgba.ptr));
         ctx.counters.downloads++;
     }
 }

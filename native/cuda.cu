@@ -11,12 +11,16 @@ struct Filter {
 #define TO_UINT __float_as_uint
 #define TO_FLOAT __uint_as_float
 #include "../shaders/studio.inc"
+#include "../shaders/resident.inc"
+#include "../shaders/lk.inc"
 #undef STUDIO_DST
 #undef TO_UINT
 #undef TO_FLOAT
 };
 __global__ void studioKernel(Filter f,uint *dst){
-  f.studioPixel(blockIdx.x*256+threadIdx.x,dst);
+  if(f.sobel==8)f.lkGroup(blockIdx.x,threadIdx.x,dst);
+  else if(f.sobel==7)f.residentPixel(blockIdx.x*256+threadIdx.x,dst);
+  else f.studioPixel(blockIdx.x*256+threadIdx.x,dst);
 }
 __global__ void apply(Filter f, uint *dst) {
   uint x = blockIdx.x * blockDim.x + threadIdx.x;

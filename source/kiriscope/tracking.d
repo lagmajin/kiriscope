@@ -172,7 +172,7 @@ struct FlowResult {
     bool found;
 }
 
-private Image[] pyramid(const Image input, int levels, int radius) {
+package Image[] pyramid(const Image input, int levels, int radius) {
     validate(input);
     Image[] images = [input.gray()];
     while (images.length <= levels) {

@@ -171,7 +171,7 @@ PlaneResult[] trackPlanes(const Image previous,const Image current,PlanePoint[4]
     auto a=previous.gray(),b=current.gray();
     auto points=detect(a,restrictToQuad?corners[]:null,gpu);
     if(points.length<4)return null;
-    auto flow=opticalFlow(a,b,points,5,3,1.5);
+    auto flow=gpu is null ? opticalFlow(a,b,points,5,3,1.5) : gpu.planeFlow(a,b,points);
     double scale=max(a.width,a.height);
     Pair[] pairs;
     foreach(i,r;flow)if(r.found){
@@ -199,7 +199,24 @@ struct PlaneAnchor {
     private Image key,previous;
     private PlanePoint[4] origin,current;
     private int age;
-    bool corrected;
+    bool corrected,attempted;
+    int nextInterval=8;
+    /// Shorten the interval after a weak match, motion or a large correction.
+    PlaneResult updateAdaptive(const Image next,double tolerance=2,double gate=8,Context gpu=null,int maxInterval=12){
+        enforce(maxInterval>=2 && maxInterval<=240);
+        nextInterval=min(nextInterval,maxInterval);
+        auto last=current;
+        auto r=update(next,nextInterval,tolerance,gate,gpu);
+        double movement=0;
+        foreach(i,p;r.corners)
+            movement=max(movement,max(abs(p.x-last[i].x),abs(p.y-last[i].y)));
+        if(!r.valid || r.confidence<0.65 || r.inliers<10 || movement>3 || (attempted&&!corrected))
+            nextInterval=2;
+        else if(movement>0.8 || r.confidence<0.85) nextInterval=5;
+        else if(corrected || nextInterval<8) nextInterval=min(maxInterval,nextInterval+4);
+        nextInterval=min(nextInterval,maxInterval);
+        return r;
+    }
     this(const Image first,PlanePoint[4] region){
         key=first.gray();previous=key;origin=current=region;
     }
@@ -207,7 +224,8 @@ struct PlaneAnchor {
         enforce(key.width && interval>0 && gate>=0 && isFinite(gate));
         auto step=trackPlaneNative(previous,next,current,tolerance,true,gpu);
         corrected=false;
-        if(++age>=interval || !step.valid){
+        attempted=++age>=interval || !step.valid;
+        if(attempted){
             auto refit=trackPlaneNative(key,next,origin,tolerance,true,gpu);
             bool accept=refit.valid && refit.inliers>=8 && refit.confidence>=0.55;
             if(accept)foreach(i,p;refit.corners){
@@ -269,4 +287,180 @@ unittest {
     auto blank=Image(96,96);
     assert(!anchor.update(blank,1).valid);
     assert(anchor.update(a,1).valid && anchor.corrected);
+}
+
+
+
+enum PlaneState { visible, hidden, tentative, recovered }
+struct PlaneIdentity {
+    int id;
+    PlanePoint[4] corners;
+    PlaneState state;
+    double similarity=0;
+    bool visible() const {return state==PlaneState.visible || state==PlaneState.recovered;}
+}
+
+/// Per-plane appearance keys. Translation search is only used for recovery.
+final class PlaneIdentities {
+    private alias Quad=PlanePoint[4];
+    private struct Entry {
+        PlaneIdentity last;
+        PlaneAnchor anchor;
+        Quad initial,pending;
+        double[64] pattern;
+        double energy=0;
+    }
+    private Entry[] entries;
+    private uint width,height;
+    private static PlanePoint samplePoint(const ref Quad q,int i){
+        float u=(i%8+0.5f)/8,v=(i/8+0.5f)/8;
+        return PlanePoint((1-v)*((1-u)*q[0].x+u*q[1].x)+v*((1-u)*q[3].x+u*q[2].x),
+                          (1-v)*((1-u)*q[0].y+u*q[1].y)+v*((1-u)*q[3].y+u*q[2].y));
+    }
+    private static double pixel(const Image im,PlanePoint p){
+        if(!(p.x>=0 && p.y>=0 && p.x<im.width-1 && p.y<im.height-1))return -1;
+        uint x=cast(uint)p.x,y=cast(uint)p.y;
+        size_t k=cast(size_t)y*im.width+x;
+        double u=p.x-x,v=p.y-y;
+        auto a=im.pixels;
+        return (1-v)*((1-u)*a[k]+u*a[k+1])+v*((1-u)*a[k+im.width]+u*a[k+im.width+1]);
+    }
+    private static double score(ref Entry e,const Image im,const ref Quad q){
+        double dot=0,sum=0,sq=0;
+        foreach(i;0..64){
+            auto v=pixel(im,samplePoint(q,i));
+            if(v<0)return -1;
+            dot+=v*e.pattern[i];sum+=v;sq+=v*v;
+        }
+        double var=sq-sum*sum/64;
+        return var<64?-1:dot/sqrt(var*e.energy);
+    }
+    private static Quad shift(Quad q,int dx,int dy){
+        foreach(ref p;q){p.x+=dx;p.y+=dy;}
+        return q;
+    }
+    private static double distance(const ref Quad a,const ref Quad b){
+        double d=0;
+        foreach(i,p;a)d+=abs(p.x-b[i].x)+abs(p.y-b[i].y);
+        return d/4;
+    }
+    private static double search(ref Entry e,const Image im,out Quad candidate){
+        // Integer translations preserve all lattice offsets. Use the original
+        // template, never a patch seen while hidden.
+        import std.math : floor,ceil;
+        float left=e.initial[0].x,right=left,top=e.initial[0].y,bottom=top;
+        foreach(p;e.initial){
+            left=min(left,p.x);right=max(right,p.x);top=min(top,p.y);bottom=max(bottom,p.y);
+        }
+        int x0=cast(int)ceil(-left),x1=cast(int)floor(im.width-1-right);
+        int y0=cast(int)ceil(-top),y1=cast(int)floor(im.height-1-bottom);
+        double best=-1,second=-1;
+        int bx=0,by=0;
+        for(int y=y0;y<=y1;y+=2)for(int x=x0;x<=x1;x+=2){
+            auto q=shift(e.initial,x,y);
+            double s=score(e,im,q);
+            if(s>best){
+                if(abs(x-bx)+abs(y-by)>8)second=best;
+                best=s;bx=x;by=y;
+            }else if(abs(x-bx)+abs(y-by)>8)second=max(second,s);
+        }
+        candidate=shift(e.initial,bx,by);
+        foreach(y;by-1..by+2)foreach(x;bx-1..bx+2){
+            if(x<x0||x>x1||y<y0||y>y1)continue;
+            auto q=shift(e.initial,x,y);
+            double s=score(e,im,q);
+            if(s>best){best=s;candidate=q;}
+        }
+        return best-second>=0.06?best:-1;
+    }
+    void add(int id,const Image first,Quad quad){
+        enforce(!entries.length || (first.width==width && first.height==height));
+        foreach(e;entries)enforce(e.last.id!=id,"Duplicate plane ID");
+        auto im=first.gray();
+        foreach(p;quad)enforce(p.x>=0&&p.x<=im.width-1&&p.y>=0&&p.y<=im.height-1);
+        Entry e;
+        e.last=PlaneIdentity(id,quad,PlaneState.visible,1);
+        e.initial=quad;
+        e.anchor=PlaneAnchor(im,quad);
+        double mean=0;
+        foreach(i;0..64){
+            auto v=pixel(im,samplePoint(quad,i));
+            enforce(v>=0);e.pattern[i]=v;mean+=v/64;
+        }
+        foreach(ref v;e.pattern){v-=mean;e.energy+=v*v;}
+        enforce(e.energy>=64,"Insufficient plane texture");
+        entries~=e;width=first.width;height=first.height;
+    }
+    PlaneIdentity[] update(const Image frame,Context gpu=null){
+        enforce(entries.length && frame.width==width && frame.height==height);
+        auto im=frame.gray();
+        auto result=new PlaneIdentity[entries.length];
+        auto proposals=new Quad[entries.length];
+        auto trials=new PlaneAnchor[entries.length];
+        foreach(i,ref e;entries){
+            auto r=e.last;
+            r.state=PlaneState.hidden;r.similarity=-1;
+            trials[i]=e.anchor;
+            if(e.last.visible){
+                auto step=trials[i].updateAdaptive(im,2,8,gpu);
+                if(step.valid && step.inliers>=5){
+                    r.similarity=score(e,im,step.corners);
+                    if(r.similarity>=0.72){
+                        proposals[i]=step.corners;r.state=PlaneState.visible;
+                    }
+                }
+            }else{
+                r.similarity=search(e,im,proposals[i]);
+                if(r.similarity>=0.84){
+                    r.state=e.last.state==PlaneState.tentative && distance(e.pending,proposals[i])<=12
+                        ?PlaneState.recovered:PlaneState.tentative;
+                }
+            }
+            result[i]=r;
+        }
+        // A visible plane has priority over an overlapping re-entry proposal.
+        foreach(i,ref r;result)if(r.state!=PlaneState.hidden){
+            foreach(j;0..i){
+                auto s=result[j];
+                if(s.state==PlaneState.hidden || distance(proposals[i],proposals[j])>=8)continue;
+                if((r.state==PlaneState.visible && s.state!=PlaneState.visible) ||
+                   ((r.state==PlaneState.visible)==(s.state==PlaneState.visible) && r.similarity>s.similarity))
+                    result[j].state=PlaneState.hidden;
+                else {r.state=PlaneState.hidden;break;}
+            }
+        }
+        foreach(i,ref r;result){
+            auto e=&entries[i];
+            if(r.visible){
+                r.corners=proposals[i];
+                e.anchor=r.state==PlaneState.recovered?PlaneAnchor(im,r.corners):trials[i];
+            }else if(r.state==PlaneState.tentative)e.pending=proposals[i];
+            e.last=r;
+        }
+        return result;
+    }
+}
+
+
+unittest {
+    import std.exception : assertThrown;
+    PlanePoint[4] q=[PlanePoint(8,8),PlanePoint(72,8),PlanePoint(72,72),PlanePoint(8,72)];
+    auto pattern=Image(88,88),blank=Image(88,88);
+    uint seed=4;
+    foreach(ref value;pattern.pixels){seed=seed*1664525+1013904223;value=cast(ubyte)(seed>>24);}
+    auto ids=new PlaneIdentities;
+    assertThrown(ids.add(7,blank,q));
+    ids.add(7,pattern,q);
+    assertThrown(ids.add(7,pattern,q));
+    assert(ids.update(blank)[0].state==PlaneState.hidden);
+    assert(ids.update(pattern)[0].state==PlaneState.tentative);
+    assert(!ids.update(blank)[0].visible);
+    assert(ids.update(pattern)[0].state==PlaneState.tentative);
+    auto r=ids.update(pattern)[0];
+    assert(r.id==7 && r.state==PlaneState.recovered);
+    auto anchor=PlaneAnchor(pattern,q);
+    assertThrown(anchor.updateAdaptive(pattern,2,8,null,1));
+    foreach(i;0..8)assert(anchor.updateAdaptive(pattern).valid);
+    assert(anchor.attempted && anchor.corrected && anchor.nextInterval==12);
+    assert(!anchor.updateAdaptive(blank).valid && anchor.nextInterval==2);
 }

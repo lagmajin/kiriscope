@@ -229,7 +229,7 @@ private float channel(StudioBlend mode)(float b,float f){
 void studioComposite(const(float)[] base,const(float)[] top,float[] dst,StudioBlend mode,float opacity){
     enforce(base.length==top.length && base.length==dst.length && base.length%4==0);
     float s=clamp(opacity,0f,1f);
-    if(s==0){dst[]=base[]; return;}
+    if(s==0){if(dst.ptr!=base.ptr)dst[]=base[]; return;}
     final switch(mode){
         static foreach(m;__traits(allMembers,StudioBlend)){
             case __traits(getMember,StudioBlend,m):
@@ -241,7 +241,7 @@ void studioComposite(const(float)[] base,const(float)[] top,float[] dst,StudioBl
                         static if(op==StudioBlend.stencilLuma||op==StudioBlend.silhouetteLuma)
                             factor=unit(luma(top[k..k+3])*s);
                         static if(op>=StudioBlend.silhouetteAlpha) factor=1-factor;
-                        dst[k..k+3]=base[k..k+3];
+                        if(dst.ptr!=base.ptr)dst[k..k+3]=base[k..k+3];
                         dst[k+3]=unit(base[k+3]*factor);
                     }else{
                     static if(op>=StudioBlend.hue&&op<=StudioBlend.luminosity){
@@ -478,7 +478,7 @@ void gradeComposite(const(float)[] base,const(float)[] top,float[] dst,
     float s=unit(opacity);
     static foreach(m;[StudioBlend.normal,StudioBlend.multiply,StudioBlend.screen]){
         if(mode==m){
-            if(s==0){dst[]=base[];return;}
+            if(s==0){if(dst.ptr!=base.ptr)dst[]=base[];return;}
             version(LDC) version(X86_64) {
                 import core.simd : float4;
                 import ldc.simd : loadUnaligned,storeUnaligned;

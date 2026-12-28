@@ -134,6 +134,56 @@ auto plane = trackPlaneNative(prev, next, quad, 2.0, true, ctx);
 
 通常・乗算・スクリーンに対応。ストレート float RGBA の上層に色補正とクランプを施して合成する。上層α込みの不透明度を渡す。LDC x86-64 は4成分の SIMD、それ以外はスカラー経路。自動ゲインの算出はCPUで別途行う。
 
-GPU は Backend.vulkan、Backend.directX12、Backend.cuda に対応。DLL は新しい演算番号12に対応した版に再ビルドする。[ビルド例](https://github.com/lagmajin/ArtifactVisionLab/blob/main/experiments/build_studio_gpu.ps1)。1回の上限は16,776,960画素で、デバイスのバッファ上限にも従う。同期転送を含む。追跡では特徴点のスコア計算をGPUに渡し、領域選別、LK、RANSAC と補正判定はCPUで行う。Context は呼び出しごとに同じ作業領域を再利用するので並行共有しない。
+GPU は Backend.vulkan、Backend.directX12、Backend.cuda に対応。DLL は新しい演算番号12に対応した版に再ビルドする。[ビルド例](https://github.com/lagmajin/ArtifactVisionLab/blob/main/experiments/build_studio_gpu.ps1)。1回の上限は16,776,960画素で、デバイスのバッファ上限にも従う。同期転送を含む。追跡では特徴点のスコア計算とLKの往復追跡をGPUに渡し、領域選別、ピラミッド生成、RANSAC と補正判定はCPUで行う。Context は呼び出しごとに同じ作業領域を再利用するので並行共有しない。
 
 [実写・既知変形・フルHD比較](https://github.com/lagmajin/ArtifactVisionLab/blob/main/experiments/results/tools/planes.md)
+
+
+## GPU常駐の色補正・累積合成
+
+```d
+import kiriscope.compute : Context, Backend, ResidentGrade;
+import kiriscope.studio : MaskPoint;
+import kiriscope.studiofx;
+auto ctx = Context.open(Backend.cuda, "build/kiri_cuda.dll");
+scope(exit) ctx.close();
+auto layer = new ResidentGrade(ctx, width * height);
+auto wb = StudioWhite.grayWorld(top);
+auto curve = StudioCurve([MaskPoint(0,0), MaskPoint(.5,.6), MaskPoint(1,1)]);
+StudioWheels wheels;
+wheels.gamma[0] = 1.1f;
+layer.configure(StudioBlend.multiply, .73f, &wb, curve, &wheels);
+layer.base(background);
+layer.foreground(top);
+layer.apply();
+layer.foreground(nextTop);
+layer.apply();
+layer.download(dst);
+```
+
+- 前景と背景はストレート float RGBA。apply は背景を結果で上書きする。別フレームを独立に処理する場合は base で背景を入れ直す。上層α込みの不透明度を指定する。foreground は前景を入れ替え、設定を保持する。自動ホワイトバランスの係数は必要に応じてCPUで再計算する。
+- configure は設定をコピーする。前景が読み込み済みの場合は256バイトの設定だけを更新する。ホワイトバランス、マスターカーブ、3ウェイ、合成の順で1回の同期ディスパッチ。各補正は省略できる。カーブは float に変換後も横座標が厳密に昇順の最大20点。合成は通常、乗算、スクリーン。ctx.reset で作業領域を回収し、既存のハンドルを無効にする。
+- Vulkan、DirectX 12、CUDA のDLLは新しいシェーダーとともに再ビルドする。デバイス側は2画像とヘッダーの領域を使用し、別途転送用の作業領域が必要。
+
+## GPU版LKと複数平面ID
+
+```d
+import kiriscope.plane : PlaneIdentities, PlaneAnchor;
+auto flow = ctx.planeFlow(prev, next, points, 1.5);
+auto ids = new PlaneIdentities;
+ids.add(100, first, quadA);
+ids.add(101, first, quadB);
+foreach (frame; subsequent) {
+    foreach (r; ids.update(frame, ctx)) {
+        if (r.visible) process(r.id, r.corners);
+    }
+}
+```
+
+planeFlow は 11×11、最大4階層、最大30反復。GPU上で点ごとに1グループを割り当て、順逆方向にLKを実行し、CPUで往復誤差を判定する。縦横14以上、最大65535点。同じ Context を trackPlaneNative、trackPlanes、PlaneAnchor に渡しても利用できる。ピラミッドは毎回CPUで生成・転送する。
+
+PlaneIdentities は初期の四隅を外周順で登録する。初期領域から8×8の輝度パターンを保持し、通常時は領域内のLKと類似度で更新する。hidden と tentative の間は最後の成功座標を保持する。再探索は初期形状の平行移動を仮定し、2フレーム連続で一致した時に recovered となる。類似した候補や重複した位置は保留または棄却する。無地や同じ柄、大きな回転・拡縮、部分的な画面外では復帰を保証できない。再探索はCPUで全画面を走査する。
+
+単一平面では anchor.updateAdaptive(next, 2, 8, ctx, 12) を使える。初期8、低信頼・急移動時は2、安定時は上限まで延長。末尾は上限、既定12。attempted、corrected、nextInterval で再照合の状況を確認できる。初回画像自体は更新しない。固定8は anchor.update(next, 8) で利用可能。
+
+[常駐処理・LK・遮蔽復帰・補正間隔の比較](https://github.com/lagmajin/ArtifactVisionLab/blob/main/experiments/results/tools/studio_resident.md)
