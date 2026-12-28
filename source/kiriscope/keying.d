@@ -1096,3 +1096,78 @@ unittest{
     foreach(i;0..64)policy.observe(0,[1.,1.,0.,1.,1.,1.]);
     assert(policy.choose(0)==2&&policy.choose(1)==4);
 }
+/// CLIP evidence is a relative similarity margin, not calibrated probability.
+bool glassCandidate(double scene,double crop,double quality,double fraction){
+    return scene>=-.01&&crop>=-.025&&quality>=.65&&fraction>=.012&&fraction<=.55;
+}
+unittest{
+    assert(glassCandidate(.01,-.01,.8,.1));
+    assert(!glassCandidate(-.1,.01,.9,.2));
+}
+/// Dense sharp detail within a scene classified as glass. Requires no clean plate.
+ubyte[] glassDetail(const(ubyte)[] rgb,int w,double scene,int minimum=12){
+    import std.math : abs;
+    enforce(w>=9&&rgb.length<int.max&&rgb.length%w==0&&rgb.length/w%3==0&&rgb.length/w>=27&&minimum>0);
+    int h=cast(int)rgb.length/w/3;
+    auto mask=new ubyte[w*h];
+    if(!(scene>=-.01))return mask;
+    auto sums=new int[w*h];
+    foreach(y;1..h-1)foreach(x;1..w-1){
+        int i=y*w+x,s=0;
+        foreach(c;0..3){
+            int k=i*3+c;
+            s+=abs(4*int(rgb[k])-rgb[k-3]-rgb[k+3]-rgb[k-3*w]-rgb[k+3*w]);
+        }
+        sums[i]=sums[i-1]+sums[i-w]-sums[i-w-1]+int(s>105);
+    }
+    foreach(y;1..h-1)foreach(x;1..w-1){
+        int a=max(0,x-5),b=min(w-2,x+4),t=max(0,y-5),v=min(h-2,y+4);
+        int hits=sums[v*w+b]+sums[t*w+a]-sums[t*w+b]-sums[v*w+a];
+        if(hits*81>=minimum*(b-a)*(v-t))mask[y*w+x]=1;
+    }
+    return mask;
+}
+unittest{
+    ubyte[300] blank;
+    assert(glassDetail(blank,10,.1)[55]==0);
+}
+/// Limit candidate selection to bins with no increase in training edge cost.
+int constrainedStrand(const ref StrandSelector temporal,const ref StrandSelector boundary,int bin,int base=4){
+    enforce(bin>=0&&bin<36&&base>=0&&base<6);
+    if(temporal.count[bin]<64||boundary.count[bin]<32)return base;
+    int best=base;
+    foreach(i;0..6){
+        if(boundary.loss[bin][i]<=boundary.loss[bin][base]&&
+           temporal.loss[bin][i]<temporal.loss[bin][best])best=i;
+    }
+    return best;
+}
+unittest{
+    StrandSelector a,b;
+    foreach(i;0..64){
+        a.observe(1,[1.,2.,3.,4.,5.,6.]);
+        b.observe(1,[6.,3.,4.,5.,4.,1.]);
+    }
+    assert(constrainedStrand(a,b,1)==1);
+}
+/// One frame of latency. Only lift a brief opacity dip supported on both sides.
+float strandDip(float previous,float current,float next){
+    import std.math : abs;
+    import std.algorithm : min;
+    float lift=min(previous,next)-current;
+    if(!(lift>0&&lift<.08f&&abs(previous-next)<.03f))return current;
+    return current+.5f*lift;
+}
+unittest{
+    assert(strandDip(.4f,.36f,.41f)>.36f);
+    assert(strandDip(.5f,.1f,.5f)==.1f);
+}
+/// Symmetric counterpart of strandDip for isolated positive spikes.
+float strandMedianStep(float previous,float current,float next){
+    if(current>previous&&current>next)
+        return 1-strandDip(1-previous,1-current,1-next);
+    return strandDip(previous,current,next);
+}
+unittest{
+    assert(strandMedianStep(.4f,.45f,.4f)<.45f);
+}

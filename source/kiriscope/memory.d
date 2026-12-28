@@ -866,9 +866,20 @@ struct PersonGallery {
     int exits,lost;
     float left=0,right=0;
     int edgeTimeout=4;
+    bool directional=false;
+    int recoveredMisses;
+    int[] exitsThisFrame,lossesThisFrame;
+    static bool movingOut(float x,float vx,float height,float left,float right,int missing){
+        if(!(right>left&&height>0&&missing>0))return false;
+        bool toRight=x>(left+right)*.5f;
+        float speed=toRight?vx:-vx;
+        float distance=toRight?right-x:x-left;
+        return speed>.005f*height&&distance<height*.25f&&distance<=speed*missing+.06f*height;
+    }
     int[] update(const(PersonObservation)[] detections){
         import std.math : hypot;
         enforce(timeout>=0&&timeout<10000);
+        exitsThisFrame=null;lossesThisFrame=null;
         auto result=new int[detections.length];
         foreach(d;detections)enforce(d.height>0&&d.embedding.length&&isFinite(d.x)&&isFinite(d.y));
         foreach(ref tr;tracks)++tr.missed;
@@ -889,14 +900,16 @@ struct PersonGallery {
             tr.vx=.5f*(tr.vx+(d.x-tr.last.x)/tr.missed);
             tr.vy=.5f*(tr.vy+(d.y-tr.last.y)/tr.missed);
             tr.last=PersonObservation(d.x,d.y,d.height,d.confidence,d.embedding.dup);
+            if(tr.missed>1)++recoveredMisses;
             tr.missed=0;
             result[j]=tr.id;
         }
         size_t keep;
         foreach(tr;tracks){
             bool boundary=right>left&&min(tr.last.x-left,right-tr.last.x)<.25f*tr.last.height;
-            if(boundary&&tr.missed>edgeTimeout)++exits;
-            else if(tr.missed>timeout)++lost;
+            if(directional)boundary=movingOut(tr.last.x,tr.vx,tr.last.height,left,right,tr.missed);
+            if(boundary&&tr.missed>edgeTimeout){++exits;exitsThisFrame~=tr.id;}
+            else if(tr.missed>timeout){++lost;lossesThisFrame~=tr.id;}
             else tracks[keep++]=tr;
         }
         tracks.length=keep;
@@ -920,4 +933,10 @@ unittest{
     g.right=100;g.edgeTimeout=0;
     g.update(null);
     assert(g.exits==1&&g.active==0);
+}
+
+unittest{
+    assert(PersonGallery.movingOut(99,2,20,0,100,5));
+    assert(!PersonGallery.movingOut(99,-2,20,0,100,5));
+    assert(!PersonGallery.movingOut(2,0,20,0,100,5));
 }

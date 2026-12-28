@@ -141,7 +141,7 @@ struct Device {
     d->unmapMemory(*staging->memory);
     begin();
     cmd.copyBuffer(*staging->buffer, *dst.buffer,
-                   vk::BufferCopy(0, 0, r.bytes()));
+                   vk::BufferCopy(0, !videoJob && r.op==10 ? size_t(r.level)*4 : 0, r.bytes()));
     end();
   }
   void download(Buffer &src, Request &r, VideoJob *videoJob = nullptr) {

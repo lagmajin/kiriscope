@@ -68,3 +68,37 @@ EXPORT int kiriResident(const unsigned char* frames,int w,int h,int length,int4*
         return 0;
     }catch(...){return 1;}
 }
+
+struct PatchRing {
+    MatchPool storage;
+    int width=0,height=0,count=0;
+    bool next=false;
+};
+EXPORT int kiriPatchStream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+    if(!state)return -1;
+    if(!pixels){delete *state;*state=nullptr;return 0;}
+    if(!rows||count<=0||w<15||h<15||w>0x7fffffff/h)return -1;
+    try{
+        const size_t n=size_t(w)*h,s=size_t(count)*sizeof(int4);
+        bool first=!*state;
+        if(first)*state=new PatchRing();
+        auto& ring=**state;
+        if(first){
+            ring.width=w;ring.height=h;ring.count=count;
+            ring.storage.reserve(2*n+s);
+        }
+        if(ring.width!=w||ring.height!=h||ring.count!=count)return -1;
+        auto q=static_cast<int4*>(ring.storage.ptr);
+        auto a=reinterpret_cast<unsigned char*>(q+count);
+        auto cur=ring.next?a+n:a;
+        auto prev=ring.next?a:a+n;
+        check(cudaMemcpy(cur,pixels,n,cudaMemcpyHostToDevice));
+        ring.next=!ring.next;
+        if(first)return 0;
+        check(cudaMemcpy(q,rows,s,cudaMemcpyHostToDevice));
+        matchPatch<<<count,81>>>(prev,cur,w,h,q);
+        check(cudaGetLastError());
+        check(cudaMemcpy(rows,q,s,cudaMemcpyDeviceToHost));
+        return 1;
+    }catch(...){delete *state;*state=nullptr;return -1;}
+}

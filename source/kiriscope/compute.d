@@ -15,7 +15,7 @@ version (Windows) {
 }
 
 
-private enum Op : uint { create, destroy, allocate, free, upload, dispatch, download, parallax, sequenceMatch }
+private enum Op : uint { create, destroy, allocate, free, upload, dispatch, download, parallax, sequenceMatch, streamMatch, writeSlot }
 private struct Request {
     Op op;
     uint w, h, sobel, level;
@@ -246,6 +246,39 @@ final class Context {
         memcpy(packed.ptr+4+plane*count,rows.ptr,rows.length*16);
         submitPatches(packed,rows,Op.sequenceMatch);
     }
+    /// One input upload per frame. reset() invalidates the returned stream.
+    final class PatchStream {
+        private uint width,height,points,words,plane;
+        private void* frames,output;
+        private ulong epoch,index;
+        private uint[] host;
+        private this(uint w,uint h,uint count){
+            enforce(!closed&&run !is null&&track is null&&w>=15&&w<=65535&&h>=15&&
+                    ulong(w)*h<=60000000&&count>0&&count<=65535);
+            width=w;height=h;points=count;plane=(w*h+3)/4;
+            words=2+plane+4*count;epoch=generation;
+            frames=acquire(2*words,1);output=acquire(2*words,1);
+            host=new uint[words];
+        }
+        bool push(const(ubyte)[] gray,int[4][] rows){
+            import core.stdc.string : memcpy;
+            enforce(!closed&&epoch==generation&&gray.length==width*height&&rows.length==points);
+            host[0]=width|cast(uint)((index/2)%2)<<16;
+            host[1]=height;
+            memcpy(host.ptr+2,gray.ptr,gray.length);
+            memcpy(host.ptr+2+plane,rows.ptr,rows.length*16);
+            call(Request(Op.writeSlot,words,1,0,cast(uint)(index%2)*words,null,frames,host.ptr));
+            counters.uploads++;
+            if(!index++){return false;}
+            call(Request(Op.streamMatch,words*2,1,4,points,frames,output));
+            call(Request(Op.download,points*2,1,0,0,output,null,host.ptr));
+            foreach(i,ref row;rows){row[2]=cast(int)host[2*i];row[3]=cast(int)host[2*i+1];}
+            counters.dispatches++;counters.downloads++;
+            return true;
+        }
+        void restart(){index=0;}
+    }
+    PatchStream patchStream(uint w,uint h,uint count){return new PatchStream(w,h,count);}
     private void submitPatches(uint[] packed,int[4][] rows,Op op){
         uint words=cast(uint)packed.length;
         auto a=acquire(words,1);

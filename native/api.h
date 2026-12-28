@@ -41,6 +41,13 @@ template <class Device> int invoke(void **state, Request *r) noexcept {
       d->upload(*b, *r);
       break;
 #ifdef KIRI_PATCH_SEARCH
+    case 10:
+      d->upload(*b,*r);
+      break;
+    case 9:
+      r->sobel=4;
+      d->dispatch(*a,*b,*r);
+      break;
     case 7:
     case 8:
       r->sobel = r->op == 7 ? 2 : 3;

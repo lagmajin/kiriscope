@@ -35,6 +35,16 @@ void main(string[] args) {
             auto reversed=queries.dup;
             ctx.parallax(cur,prev,width,reversed);
             assert(resident==expected~reversed);
+            auto stream=ctx.patchStream(width,height,cast(uint)queries.length);
+            auto sample=queries.dup;
+            assert(!stream.push(prev,sample));
+            assert(stream.push(cur,sample)&&sample==expected);
+            sample=queries.dup;
+            assert(stream.push(prev,sample)&&sample==reversed);
+            stream.restart();
+            assert(!stream.push(cur,sample));
+            ctx.reset();
+            assertThrown(stream.push(cur,sample));
             ctx.parallax(prev,cur,width,queries);
             assert(queries==expected);
         }

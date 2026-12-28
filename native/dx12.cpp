@@ -115,7 +115,7 @@ struct Device {
       memcpy(mapped, r.host, r.bytes());
     staging->Unmap(0, nullptr);
     begin();
-    cmd->CopyBufferRegion(dst.Get(), 0, staging.Get(), 0, r.bytes());
+    cmd->CopyBufferRegion(dst.Get(), !videoJob && r.op==10 ? size_t(r.level)*4 : 0, staging.Get(), 0, r.bytes());
     end();
   }
   void download(Storage &src, Request &r, VideoJob *videoJob = nullptr) {

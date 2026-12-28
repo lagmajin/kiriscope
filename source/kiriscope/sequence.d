@@ -1130,3 +1130,16 @@ unittest{
     import std.exception : assertThrown;
     assertThrown(residentCuda(null,null,0,0,null));
 }
+alias StreamKernel=extern(C) int function(void**,const(ubyte)*,int,int,int*,int);
+struct CudaPatchStream {
+    @disable this(this);
+    StreamKernel kernel;
+    private void* state;
+    bool push(const(ubyte)[] pixels,int width,int[4][] rows){
+        enforce(kernel !is null&&width>=15&&pixels.length%width==0&&pixels.length<int.max&&rows.length&&rows.length<int.max);
+        int result=kernel(&state,pixels.ptr,width,cast(int)(pixels.length/width),rows[0].ptr,cast(int)rows.length);
+        enforce(result>=0,"CUDA stream failure");
+        return result==1;
+    }
+    void close(){if(state)kernel(&state,null,0,0,null,0);}
+}
