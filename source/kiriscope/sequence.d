@@ -878,3 +878,33 @@ unittest {
     assert(temporalTrust(0,0,0,0)==.3f);
     assert(temporalBlend(.5f,.51f,.5f,.1f,1,1)==.5f);
 }
+
+/// Fixed camera: estimate an additive depth offset from stable background samples.
+float backgroundOffset(const(float)[] reference,const(float)[] current,const(ubyte)[] rgb0,const(ubyte)[] rgb){
+    import std.math : abs;
+    import std.algorithm : sort;
+    enforce(reference.length==current.length&&rgb0.length==rgb.length&&rgb.length==3*current.length,"Invalid anchor frame");
+    float[] shifts;
+    for(size_t i=0;i<current.length;i+=7){
+        int delta;
+        foreach(c;0..3)delta+=abs(int(rgb[3*i+c])-rgb0[3*i+c]);
+        if(delta<=12)shifts~=current[i]-reference[i];
+    }
+    if(shifts.length<64)return 0;
+    shifts.sort;
+    return clamp(shifts[$/2],-.1f,.1f);
+}
+float anchoredDepth(float raw,float history,float offset,int colorChange,float gain){
+    import std.math : abs;
+    enforce(gain>=0&&gain<=1&&colorChange>=0,"Invalid history controls");
+    float v=clamp(raw-offset,0f,1f);
+    if(colorChange>18||abs(v-history)>.06f)return v;
+    return v+gain*(history-v);
+}
+unittest {
+    assert(anchoredDepth(.5f,.51f,0,30,.8f)==.5f);
+    assert(anchoredDepth(.5f,.51f,0,0,.8f)>.5f);
+    float[490] a,b;a[]=0;b[]= .05f;
+    ubyte[1470] rgb;
+    assert(backgroundOffset(a,b,rgb,rgb)==.05f);
+}

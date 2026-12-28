@@ -665,3 +665,69 @@ unittest {
     auto r=contrastOffset(a,b,10,1,1,1);
     assert(r.dx==1&&r.dy==0);
 }
+
+/// Count nearby edge votes, allowing the boundary to move one block per row.
+/// A row contributes at most once even if several candidates are present.
+int bentSupport(const(bool)[] votes,int width,int index,bool horizontal,int radius=2){
+    enforce(width>0&&votes.length%width==0&&index>=0&&index<votes.length&&
+        votes.length<int.max&&radius>=0&&radius<=16,"Invalid edge map");
+    int count;
+    foreach(t;-radius..radius+1){
+        int reach=t==0?0:1;
+        foreach(s;-reach..reach+1){
+            long x=long(index%width)+(horizontal?t:s),y=long(index/width)+(horizontal?s:t);
+            if(x>=0&&x<width&&y>=0&&y<votes.length/width&&votes[y*width+x]){
+                ++count;break;
+            }
+        }
+    }
+    return count;
+}
+unittest {
+    bool[25] v;v[6]=v[12]=v[18]=true;
+    assert(bentSupport(v,5,12,false)==3);
+    assert(bentSupport(v,5,0,true)==1);
+}
+
+/// Indices of stable, distinct masks. Levels are 0..3, foreground starts at 2.
+/// minHeight and maxAspect are optional priors in image-relative coordinates.
+int[] distinctMasks(const(ubyte)[] levels,int width,int height,float minHeight=0,
+                    float maxAspect=10,float stability=.75f,float containment=.75f){
+    import std.algorithm : sort;
+    enforce(width>0&&height>0&&long(width)*height<=int.max&&levels.length%(long(width)*height)==0&&
+        levels.length<=int.max&&minHeight>=0&&maxAspect>0&&stability>=0&&stability<=1&&
+        containment>0&&containment<=1,"Invalid segmentation proposals");
+    int n=width*height;
+    struct Candidate {int index,area;double score;}
+    Candidate[] ranked,chosen;
+    foreach(j;0..cast(int)levels.length/n){
+        int l=width,r=-1,t=height,b=-1,area,lo,hi;
+        foreach(i,v;levels[j*n..(j+1)*n]){
+            lo+=v>0;hi+=v>=3;
+            if(v<2)continue;
+            ++area;
+            int x=cast(int)i%width,y=cast(int)i/width;
+            l=min(l,x);r=max(r,x);t=min(t,y);b=max(b,y);
+        }
+        if(!area||area<.008*n||area>.55*n||hi<stability*lo||
+            b-t+1<minHeight*height||(r-l+1)*double(height)>maxAspect*(b-t+1)*double(width))continue;
+        ranked~=Candidate(j,area,double(hi)/lo+.1*area/n);
+    }
+    ranked.sort!((a,b)=>a.score>b.score);
+    int[] result;
+    foreach(c;ranked){
+        bool duplicate;
+        foreach(p;chosen){
+            int overlapCount;
+            foreach(i;0..n)overlapCount+=levels[c.index*n+i]>=2&&levels[p.index*n+i]>=2;
+            if(overlapCount>=containment*min(c.area,p.area)){duplicate=true;break;}
+        }
+        if(!duplicate){chosen~=c;result~=c.index;}
+    }
+    return result;
+}
+unittest {
+    ubyte[] m=[3,0,0,0,3,0,0,0,0,0,0,3];
+    assert(distinctMasks(m,2,2).length==2);
+    assert(!distinctMasks(m,2,2,.8f).length);
+}

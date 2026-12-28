@@ -614,3 +614,25 @@ unittest {
     auto q=foregroundSeeds(a,16,2);
     assert(q.length==54&&q[1]<4&&q[28]>=12);
 }
+
+/// Expand a nonuniform offline schedule, including both endpoints, to t/point/xyv.
+float[] expandTracks(const(float)[] packed,const(int)[] ids,int points){
+    enforce(points>0&&ids.length>=2&&ids[0]==0&&ids[$-1]>0&&ids[$-1]<int.max&&
+        ids.length*points*3==packed.length,"Invalid track schedule");
+    foreach(i;1..ids.length)enforce(ids[i]>ids[i-1],"Unordered frames");
+    auto result=new float[(size_t(ids[$-1])+1)*points*3];
+    foreach(i;1..ids.length){
+        int gap=ids[i]-ids[i-1];
+        auto pair=packed[(i-1)*points*3..(i+1)*points*3];
+        foreach(t;ids[i-1]..ids[i])foreach(j;0..points){
+            size_t index=(size_t(t)*points+j)*3;
+            result[index..index+3]=sparseTrackSample(pair,points,j,gap+1,gap,t-ids[i-1],true);
+        }
+    }
+    result[$-3L*points..$]=packed[$-3L*points..$];
+    return result;
+}
+unittest {
+    float[] p=[0,0,0,4,6,1,5,8,1];
+    assert(expandTracks(p,[0,2,3],1)==[0,0,0,2,3,1,4,6,1,5,8,1]);
+}
