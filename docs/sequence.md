@@ -289,3 +289,13 @@ semanticGlass(rgb, width, scene, evidence, threshold) は画素ごとの候補�
 ReturnBank.minimumSimilarity は再入場で要求するコサイン類似度の下限で、既定0.8を厳密に超える候補を使う。enter 直後の acceptedSimilarity は不採用時に NaN。退出と再入場で同じモデル、次元、前処理を使う。
 
 motionStrand(older, previous, current, change, confidence, distance) は元の3枚のα、基礎マスクの絶対変化量（0〜1）、strandConfidence、strandSource のマンハッタン距離を取る。静止時は変化量、移動時は往復一致と距離で strandBand の補正量を調節する。カット直後の2枚は呼び出し側で素通しする。素材によって悪化があるため明示的に選択する。
+
+## 連続追跡と素材に応じた推定
+
+CudaFollowStream.kernel に kiriFollowStream を設定する。最初の push(frame, width, rows) で各行を [x,y,x,y] として初期化し、以後は push(frame, width) だけで前の結果を次の探索中心にする。必要な時点だけ同じ行数の配列を渡して結果を取得する。最初の戻り値は false。最終フレームで結果を受け取ってから close する。画像は同一寸法の8ビット灰色。探索半径4、画像端で探索できない点はそのまま残る。過去の軌跡や遮蔽状態は保存しない。
+
+GlassSegmenter は透明物体の画素分類器。glassVectors(rgb, width) で8ビットRGBから3スケールの特徴を作り、正解のある画素で train(vector, target, rate) を呼ぶ。学習済み weights は特徴12個と切片の順。segment(rgb, width, threshold) は0か1の配列を返す。Labの glass_weights.csv では gated=1、fold=3 がシーン判定通過画像を全て使った係数。シーン判定は呼び出し側で行う。学習素材が少なく、特に花柄の見逃しが多い。
+
+ReturnBank.enter の第4引数は同じ候補の過去の特徴量。現在と履歴のコサイン類似度の最小値を使う。3回確認なら2回分たまるまで呼び出さず、異なるトラックの特徴は混ぜない。
+
+StrandResidual.observe は基礎推定α、マスクの絶対変化量、別方式の推定α、正解αの順。apply は最後に素材の動きと誤差制限の有無を取る。素材の動きにはフレーム内のマスク変化量平均の指数移動平均を使う。blendBoundary は半透明画素のみで学習した別モデルを混合する。評価対象の正解を学習に使わない。現状は明示選択用。

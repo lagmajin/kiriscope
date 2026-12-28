@@ -960,7 +960,7 @@ struct ReturnBank {
         p.embedding=p.embedding.dup;
         records~=Record(id,frame,p);
     }
-    int enter(int frame,PersonObservation first,PersonObservation now){
+    int enter(int frame,PersonObservation first,PersonObservation now,const(float[])[] history=null){
         import std.math : abs;
         expire(frame);
         acceptedSimilarity=double.nan;
@@ -970,7 +970,8 @@ struct ReturnBank {
         foreach(i,r;records){
             if(frame<=r.frame||abs(now.y-r.obs.y)>.65f*r.obs.height||
                abs(now.height-r.obs.height)>.35f*r.obs.height)continue;
-            auto score=descriptorCosine(now.embedding,r.obs.embedding);
+            double score=descriptorCosine(now.embedding,r.obs.embedding);
+            foreach(v;history)score=min(score,descriptorCosine(v,r.obs.embedding));
             if(score>best){best=score;index=i;}
         }
         if(index==records.length)return 0;
@@ -987,6 +988,7 @@ unittest{
     auto c=PersonObservation(12,42,52,.9f,[1f,0f]);
     b.leave(3,10,a);
     assert(!b.enter(12,a,a));
+    assert(!b.enter(28,a,c,[[0f,1f]]));
     b.minimumSimilarity=1;
     assert(!b.enter(29,a,c));
     b.minimumSimilarity=.8;

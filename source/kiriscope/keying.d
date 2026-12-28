@@ -1275,3 +1275,103 @@ unittest{
     assert(motionStrand(.7f,.7f,.7f,0,0,0)>.7f);
     assert(motionStrand(.7f,.7f,.7f,.5f,0,0)==.7f);
 }
+
+/// Multiscale local evidence for a binary transparent-object classifier.
+alias GlassVector=float[13];
+GlassVector[] glassVectors(const(ubyte)[] rgb,int w){
+    import std.math : abs;
+    enforce(w>=3&&rgb.length%3==0&&rgb.length/3%w==0&&rgb.length<int.max&&rgb.length/3/w>=3);
+    int h=cast(int)(rgb.length/3/w);
+    auto features=new GlassVector[w*h];
+    foreach(ref v;features)v[]=0;
+    auto prefix=new double[(w+1)*(h+1)];
+    prefix[]=0;
+    foreach(channel;0..4){
+        foreach(y;0..h){
+            double row=0;
+            foreach(x;0..w){
+                int i=y*w+x;
+                int lap=0;
+                if(x&&x<w-1&&y&&y<h-1)foreach(c;0..3){
+                    int k=i*3+c;
+                    lap+=abs(4*int(rgb[k])-rgb[k-3]-rgb[k+3]-rgb[k-3*w]-rgb[k+3*w]);
+                }
+                int light=rgb[3*i]+2*rgb[3*i+1]+rgb[3*i+2];
+                row+=channel==0?lap>105:channel==1?lap>280:channel==2?light<400:light>920;
+                prefix[(y+1)*(w+1)+x+1]=prefix[y*(w+1)+x+1]+row;
+            }
+        }
+        foreach(j,r;[4,12,28])foreach(y;0..h)foreach(x;0..w){
+            int a=max(0,x-r),b=min(w,x+r+1),t=max(0,y-r),v=min(h,y+r+1);
+            int top=t*(w+1),bottom=v*(w+1);
+            double hits=prefix[bottom+b]-prefix[bottom+a]-prefix[top+b]+prefix[top+a];
+            features[y*w+x][3*channel+j]=cast(float)(hits/((b-a)*(v-t)));
+        }
+    }
+    foreach(ref v;features)v[12]=1;
+    return features;
+}
+struct GlassSegmenter {
+    GlassVector weights=0;
+    float probability(const ref GlassVector v)const{
+        import std.math : exp;
+        float score=0;
+        foreach(i,x;v)score+=weights[i]*x;
+        return 1f/(1f+exp(-score));
+    }
+    void train(const ref GlassVector v,bool target,float rate){
+        auto delta=rate*(float(target)-probability(v));
+        foreach(i,x;v)weights[i]+=delta*x;
+    }
+    ubyte[] segment(const(ubyte)[] rgb,int w,float threshold=.5f)const{
+        auto features=glassVectors(rgb,w);
+        auto mask=new ubyte[features.length];
+        foreach(i,ref v;features)mask[i]=cast(ubyte)(probability(v)>=threshold);
+        return mask;
+    }
+}
+unittest{
+    auto rgb=new ubyte[27];
+    auto f=glassVectors(rgb,3);
+    assert(f[4][6]==1&&f[4][0]==0);
+    GlassSegmenter m;
+    m.train(f[4],false,.1f);
+    assert(m.segment(rgb,3)[4]==0);
+}
+
+
+/// Learn a bounded residual for each opacity, motion and estimator disagreement bin.
+struct StrandResidual {
+    double[60] residual=0;
+    long[60] samples;
+    double[60] robust=0;
+    static int bin(float alpha,float change,float raw){
+        return min(9,cast(int)(clamp(alpha,0f,1f)*10))*6+
+            (change>.05f?3:0)+(raw<alpha-.01f?0:raw>alpha+.01f?2:1);
+    }
+    void observe(float alpha,float change,float raw,float target){
+        int b=bin(alpha,change,raw);
+        residual[b]+=target-alpha;
+        robust[b]+=clamp(target-alpha,-.005f,.005f);
+        ++samples[b];
+    }
+    float blendBoundary(const ref StrandResidual boundary,float alpha,float change,float raw,float motion)const{
+        float weight=clamp(4*min(alpha,1-alpha)-.5f,0f,1f);
+        float all=apply(alpha,change,raw,motion,true);
+        return all+weight*(boundary.apply(alpha,change,raw,motion,true)-all);
+    }
+    float apply(float alpha,float change,float raw,float clipMotion,bool bounded=false)const{
+        if(alpha<=.005f||alpha>=.995f)return alpha;
+        int b=bin(alpha,change,raw);
+        float bias=cast(float)((bounded?robust[b]:residual[b])/(samples[b]+512.0));
+        float gain=1/(1+8*max(0f,clipMotion)+4*change);
+        return clamp(alpha+gain*clamp(bias,-.02f,.02f),0f,1f);
+    }
+}
+unittest{
+    StrandResidual model;
+    assert(model.apply(.4f,0,.4f,0)==.4f);
+    foreach(i;0..1024)model.observe(.4f,0,.4f,.6f);
+    assert(model.apply(.4f,0,.4f,0)>.41f);
+    assert(model.apply(.4f,0,.4f,.2f)<model.apply(.4f,0,.4f,0));
+}

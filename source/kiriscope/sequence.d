@@ -1143,3 +1143,30 @@ struct CudaPatchStream {
     }
     void close(){if(state)kernel(&state,null,0,0,null,0);}
 }
+
+/// Forward tracking with optional host snapshots. Close before changing clip.
+struct CudaFollowStream {
+    @disable this(this);
+    StreamKernel kernel;
+    private void* state;
+    private int count;
+    bool push(const(ubyte)[] frame,int width,int[4][] snapshot=null){
+        enforce(kernel !is null&&width>=15&&frame.length>=15L*width&&
+            frame.length<int.max&&frame.length%width==0);
+        if(!state){
+            enforce(snapshot.length>0&&snapshot.length<int.max);
+            count=cast(int)snapshot.length;
+        }
+        enforce(!snapshot.length||snapshot.length==count);
+        int result=kernel(&state,frame.ptr,width,cast(int)(frame.length/width),
+            snapshot.length?snapshot[0].ptr:null,count);
+        enforce(result>=0,"CUDA tracking failure");
+        return result==1;
+    }
+    void close(){if(state)kernel(&state,null,0,0,null,0);}
+}
+unittest{
+    import std.exception : assertThrown;
+    CudaFollowStream s;
+    assertThrown(s.push(null,15));
+}
