@@ -1375,3 +1375,116 @@ unittest{
     assert(model.apply(.4f,0,.4f,0)>.41f);
     assert(model.apply(.4f,0,.4f,.2f)<model.apply(.4f,0,.4f,0));
 }
+
+/// RGB8 to foreground logits. OIHW weights followed by biases at each layer.
+float[] glassNet(const(ubyte)[] rgb,int width,const(float)[] weights){
+    enforce(weights.length==1401&&width>0&&rgb.length>0&&rgb.length%3==0&&
+        rgb.length/3%width==0&&rgb.length/3<int.max/8);
+    int n=cast(int)(rgb.length/3),h=n/width;
+    auto src=new float[3*n];
+    foreach(i;0..n)foreach(c;0..3)src[c*n+i]=rgb[3*i+c]/127.5f-1;
+    int offset=0,channels=3;
+    foreach(l,d;[1,2,4,1]){
+        int radius=l==3?0:1,outputs=l==3?1:8;
+        int side=2*radius+1;
+        int bias=offset+side*side*channels*outputs;
+        auto dst=new float[outputs*n];
+        foreach(o;0..outputs){
+            dst[o*n..(o+1)*n]=weights[bias+o];
+            foreach(c;0..channels)foreach(y;-radius..radius+1)foreach(x;-radius..radius+1){
+                float k=weights[offset++];
+                foreach(j;max(0,-y*d)..min(h,h-y*d)){
+                    int u=o*n+j*width,v=c*n+(j+y*d)*width+x*d;
+                    foreach(i;max(0,-x*d)..min(width,width-x*d))dst[u+i]+=k*src[v+i];
+                }
+            }
+        }
+        if(l!=3)foreach(ref x;dst)x=max(0f,x);
+        offset+=outputs;
+        src=dst;
+        channels=outputs;
+    }
+    return src;
+}
+unittest{
+    float[1401] w;w[]=0;w[$-1]=2;
+    assert(glassNet([ubyte(0),0,0],1,w)[0]==2);
+}
+
+/// Per-channel absolute Laplacian, replicated borders, 3x gain.
+ubyte[] glassEdgeInput(const(ubyte)[] rgb,int w){
+    import std.math : abs;
+    enforce(w>0&&rgb.length%3==0&&rgb.length/3%w==0&&rgb.length<int.max);
+    int h=cast(int)(rgb.length/3/w);
+    auto result=new ubyte[rgb.length];
+    foreach(y;0..h)foreach(x;0..w)foreach(c;0..3){
+        int i=(y*w+x)*3+c;
+        int e=4*int(rgb[i])-rgb[x?i-3:i]-rgb[x+1<w?i+3:i]-
+            rgb[y?i-3*w:i]-rgb[y+1<h?i+3*w:i];
+        result[i]=cast(ubyte)min(255,3*abs(e));
+    }
+    return result;
+}
+unittest{
+    ubyte[6] line=[1,2,3,4,5,6];
+    assert(glassEdgeInput(line,2)==[9,9,9,9,9,9]);
+}
+
+/// Discrete residual shifts with pairwise temporal costs. Bin 60 is fixed.
+struct JointStrand {
+    enum step=.001f;
+    int[61] shifts;
+    static int bucket(float alpha,float change,float raw){
+        return alpha<=.005f||alpha>=.995f?60:StrandResidual.bin(alpha,change,raw);
+    }
+    float apply(float alpha,float change,float raw)const{
+        return alpha+step*shifts[bucket(alpha,change,raw)];
+    }
+}
+final class StrandCosts {
+    private double[9][60] unary=0;
+    private double[17][61][61] pair=0;
+    void observe(int current,float error,bool mixed,int prior=-1,float previous=0){
+        import std.math : abs;
+        enforce(current>=0&&current<=60&&prior>=-1&&prior<=60);
+        if(current<60)foreach(k;-4..5)
+            unary[current][k+4]+=(mixed?1.:.05)*abs(error+JointStrand.step*k);
+        if(prior>=0&&current!=prior)foreach(k;-8..9)
+            pair[current][prior][k+8]+=abs(error-previous+JointStrand.step*k);
+    }
+    void add(StrandCosts other){
+        foreach(i;0..60)foreach(j;0..9)unary[i][j]+=other.unary[i][j];
+        foreach(i;0..61)foreach(j;0..61)foreach(k;0..17)pair[i][j][k]+=other.pair[i][j][k];
+    }
+    JointStrand fit(double temporalWeight)const{
+        enforce(temporalWeight>=0);
+        JointStrand result;
+        foreach(pass;0..12){
+            bool changed=false;
+            foreach(i;0..60){
+                double cost(int x){
+                    double s=unary[i][x+4];
+                    foreach(j,y;result.shifts)if(j!=i)
+                        s+=temporalWeight*(pair[i][j][8+x-y]+pair[j][i][8+y-x]);
+                    return s;
+                }
+                int choice=result.shifts[i];
+                double best=cost(choice);
+                foreach(x;-4..5){
+                    auto s=cost(x);
+                    if(s<best){best=s;choice=x;}
+                }
+                changed|=choice!=result.shifts[i];
+                result.shifts[i]=choice;
+            }
+            if(!changed)break;
+        }
+        return result;
+    }
+}
+unittest{
+    auto costs=new StrandCosts;
+    costs.observe(1,.003f,true,60,.003f);
+    assert(costs.fit(0).shifts[1]==-3);
+    assert(costs.fit(2).shifts[1]==0);
+}

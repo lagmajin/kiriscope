@@ -299,3 +299,15 @@ GlassSegmenter は透明物体の画素分類器。glassVectors(rgb, width) で8
 ReturnBank.enter の第4引数は同じ候補の過去の特徴量。現在と履歴のコサイン類似度の最小値を使う。3回確認なら2回分たまるまで呼び出さず、異なるトラックの特徴は混ぜない。
 
 StrandResidual.observe は基礎推定α、マスクの絶対変化量、別方式の推定α、正解αの順。apply は最後に素材の動きと誤差制限の有無を取る。素材の動きにはフレーム内のマスク変化量平均の指数移動平均を使う。blendBoundary は半透明画素のみで学習した別モデルを混合する。評価対象の正解を学習に使わない。現状は明示選択用。
+
+## 特徴マップ、追跡の参照、CNNと共同学習
+
+native/tiles.cu を独立したCUDA DLLとしてビルドし、kiriTiles を TileKernel として読み込む。FeatureTiles(planes,length,inner,parts,halo) は連続したfloat32の分割軸前の要素数、軸長、軸後の要素数、分割数、余白幅。elements(false) と elements(true) で必要要素数を確認し、重ならないデバイス領域を確保して launch を呼ぶ。join=false で余白生成と分割、true で余白除去と再結合。ストライドやチャンネル数が変わる場合は出力用の形状を作り直す。処理完了までメモリは解放しない。
+
+CudaFollowStream.kernel で kiriAnchorStream、kiriSoftAnchorStream、kiriWideAnchorStream を選ぶ場合、最初の行は [x,y,1,0]、以後の行は [x,y,可視判定,初期パッチとの差の総和]。先頭画像を保持し初期パッチに照合する。通常と緩和版は非可視時に座標を固定し、広域版は非可視でも仮位置を更新する。ストリームを閉じてから入口を切り替える。
+
+glassNet はRGB8と1401個のfloat32係数を受け、画素ごとのロジットを返す。3×3の3層は膨張率1、2、4で各8チャンネル、ReLU付き。最後は1×1で1チャンネル。学習形式は各層の重み（出力、入力、縦、横順）とバイアスを交互に格納する。輪郭用の重みには glassEdgeInput を先に適用する。しきい値0。背景誤検出に注意する。
+
+ReturnBank.leave の prior に同一人物の過去の特徴を渡せる。候補ごとに各検出と参照群との平均類似度を求め、検出間で最小を取る。minimumMargin は次点との必要差、runnerUp は次点がなければ NaN。従来の1参照は prior 省略で使える。
+
+StrandCosts.observe には現在の区分、推定αから正解αを引いた誤差、半透明かどうか、同一画素の前区分と前誤差を渡す。先頭は前区分を省略。fit の係数は時間誤差への重み。返された JointStrand.apply は現在の推定α、マスクの絶対変化量、別方式の推定αを使い、未来のフレームを参照しない。学習時の探索は離散的な座標降下法で、大域最適性は保証しない。

@@ -1170,3 +1170,26 @@ unittest{
     CudaFollowStream s;
     assertThrown(s.push(null,15));
 }
+
+/// Device-resident float32 feature planes. The caller owns the CUDA stream.
+alias TileKernel=extern(C) int function(const(float)*,float*,int,int,int,int,int,int,void*);
+struct FeatureTiles {
+    int planes,length,inner,parts,halo;
+    int elements(bool tiled)const{
+        enforce(planes>0&&length>0&&inner>0&&parts>0&&length%parts==0&&halo>=0);
+        long extent=length+2L*parts*halo;
+        enforce(extent<=int.max/planes/inner);
+        return cast(int)(planes*(tiled?extent:length)*inner);
+    }
+    void launch(TileKernel kernel,const(float)* src,float* dst,bool join,void* stream=null)const{
+        elements(true);
+        enforce(kernel !is null&&src !is null&&dst !is null&&src!=dst);
+        enforce(kernel(src,dst,planes,length,inner,parts,halo,join,stream)==0,"CUDA tile mapping failed");
+    }
+}
+unittest{
+    import std.exception : assertThrown;
+    auto layout=FeatureTiles(4,96,10,2,1);
+    assert(layout.elements(true)==4000&&layout.elements(false)==3840);
+    assertThrown(FeatureTiles(4,95,10,2,1).elements(true));
+}

@@ -945,36 +945,50 @@ unittest{
 
 /// One physical edge per bank. x increases toward the image interior.
 struct ReturnBank {
-    private struct Record {int id,frame;PersonObservation obs;}
+    private struct Record {int id,frame;PersonObservation obs;float[][] samples;}
     private Record[] records;
     int horizon=75;
     double minimumSimilarity=.8;
+    double minimumMargin=0;
+    double runnerUp=double.nan;
     double acceptedSimilarity=double.nan;
     private void expire(int frame){
         size_t keep;
         foreach(r;records)if(frame-r.frame<=horizon)records[keep++]=r;
         records.length=keep;
     }
-    void leave(int id,int frame,PersonObservation p){
+    void leave(int id,int frame,PersonObservation p,const(float[])[] prior=null){
         expire(frame);
         p.embedding=p.embedding.dup;
-        records~=Record(id,frame,p);
+        float[][] samples;
+        foreach(v;prior){
+            enforce(v.length==p.embedding.length);
+            samples~=v.dup;
+        }
+        records~=Record(id,frame,p,samples);
     }
     int enter(int frame,PersonObservation first,PersonObservation now,const(float[])[] history=null){
         import std.math : abs;
         expire(frame);
-        acceptedSimilarity=double.nan;
+        acceptedSimilarity=runnerUp=double.nan;
         if(first.x>.4f*first.height||now.x<=first.x+.06f*first.height)return 0;
-        double best=minimumSimilarity;
+        double best=-2,second=-2;
         size_t index=records.length;
         foreach(i,r;records){
             if(frame<=r.frame||abs(now.y-r.obs.y)>.65f*r.obs.height||
                abs(now.height-r.obs.height)>.35f*r.obs.height)continue;
-            double score=descriptorCosine(now.embedding,r.obs.embedding);
-            foreach(v;history)score=min(score,descriptorCosine(v,r.obs.embedding));
-            if(score>best){best=score;index=i;}
+            double similarity(const(float)[] v){
+                double sum=descriptorCosine(v,r.obs.embedding);
+                foreach(sample;r.samples)sum+=descriptorCosine(v,sample);
+                return sum/(1+r.samples.length);
+            }
+            double score=similarity(now.embedding);
+            foreach(v;history)score=min(score,similarity(v));
+            if(score>best){second=best;best=score;index=i;}
+            else second=max(second,score);
         }
-        if(index==records.length)return 0;
+        runnerUp=second>=-1?second:double.nan;
+        if(index==records.length||best<=minimumSimilarity||best-second<minimumMargin)return 0;
         acceptedSimilarity=best;
         int id=records[index].id;
         records[index]=records[$-1];
@@ -1013,4 +1027,14 @@ float shirtColorShare(const(float)[] hist){
 unittest{
     float[64] bins;bins[]=0;bins[0]=3;bins[48]=1;
     assert(shirtColorShare(bins)==.25f);
+}
+
+unittest{
+    ReturnBank bank;
+    bank.minimumMargin=.05;
+    auto p=PersonObservation(3,30,50,.9f,[1f,0f]);
+    bank.leave(1,1,p,[[1f,0f]]);
+    bank.leave(2,2,p,[[1f,0f]]);
+    auto q=p;q.x=14;
+    assert(bank.enter(8,p,q)==0&&bank.runnerUp==1);
 }

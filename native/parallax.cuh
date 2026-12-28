@@ -222,3 +222,80 @@ EXPORT int kiriFollowStream(PatchRing** state,const unsigned char* pixels,int w,
         return 1;
     }catch(...){delete *state;*state=nullptr;return -1;}
 }
+
+// Match both the last local patch and the fixed first-frame reference.
+__global__ void anchoredPatch(const unsigned char* ref,const unsigned char* prev,
+                              const unsigned char* cur,int w,int h,int4* rows,int mode){
+    int k=blockIdx.x,t=threadIdx.x;
+    int4 p=rows[k],seed=rows[k+gridDim.x];
+    int span=mode==2?15:9;
+    int x=p.x+t%span-span/2,y=p.y+t/span-span/2;
+    int error=0,anchor=0;
+    auto inside=[=](int a,int b){return a>=3&&a<w-3&&b>=3&&b<h-3;};
+    bool valid=inside(seed.x,seed.y)&&inside(p.x,p.y)&&inside(x,y);
+    if(valid)for(int j=-3;j<=3;j++)for(int i=-3;i<=3;i++){
+        int v=cur[(y+j)*w+x+i];
+        error+=min(40,abs(v-int(prev[(p.y+j)*w+p.x+i])));
+        anchor+=min(60,abs(v-int(ref[(seed.y+j)*w+seed.x+i])));
+    }
+    __shared__ int best;
+    if(!t)best=INT_MAX;
+    __syncthreads();
+    int cost=mode==2?error+min(anchor,1100)/6+6*(abs(x-p.x)+abs(y-p.y)):
+        (p.z?error:0)+anchor/(mode?6:2)+12*(abs(x-p.x)+abs(y-p.y));
+    if(valid)atomicMin(&best,cost*256+t);
+    __syncthreads();
+    if(best==INT_MAX){
+        if(!t)rows[k]=make_int4(p.x,p.y,0,2940);
+    }else if(t==best%256){
+        if(mode==2)rows[k]=make_int4(x,y,int(anchor<=49*24||error<=49*18),anchor);
+        else rows[k]=(anchor<=49*24||(mode&&error<=49*14))?make_int4(x,y,1,anchor):make_int4(p.x,p.y,0,anchor);
+    }
+}
+static int anchorImpl(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count,int mode){
+    if(!state)return -1;
+    if(!pixels){delete *state;*state=nullptr;return 0;}
+    if(count<=0||count>INT_MAX/2||w<15||h<15||w>INT_MAX/h)return -1;
+    try{
+        const size_t n=size_t(w)*h,s=size_t(count)*sizeof(int4);
+        bool first=!*state;
+        if(first){
+            if(!rows)return -1;
+            for(int i=0;i<count;i++)
+                if(rows[i].x<0||rows[i].x>=w||rows[i].y<0||rows[i].y>=h)return -1;
+            *state=new PatchRing();
+            auto& r=**state;
+            r.width=w;r.height=h;r.count=count;
+            r.storage.reserve(3*n+2*s);
+        }
+        auto& r=**state;
+        if(r.width!=w||r.height!=h||r.count!=count)return -1;
+        auto q=static_cast<int4*>(r.storage.ptr);
+        auto ref=reinterpret_cast<unsigned char*>(q+2*count);
+        auto prev=r.next?ref+n:ref+2*n;
+        auto cur=r.next?ref+2*n:ref+n;
+        check(cudaMemcpy(cur,pixels,n,cudaMemcpyHostToDevice));
+        r.next=!r.next;
+        if(first){
+            check(cudaMemcpy(q,rows,s,cudaMemcpyHostToDevice));
+            check(cudaMemcpy(q+count,q,s,cudaMemcpyDeviceToDevice));
+            check(cudaMemcpy(ref,cur,n,cudaMemcpyDeviceToDevice));
+            return 0;
+        }
+        anchoredPatch<<<count,(mode==2?225:81)>>>(ref,prev,cur,w,h,q,mode);
+        check(cudaGetLastError());
+        if(rows)check(cudaMemcpy(rows,q,s,cudaMemcpyDeviceToHost));
+        return 1;
+    }catch(...){delete *state;*state=nullptr;return -1;}
+}
+
+EXPORT int kiriAnchorStream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+    return anchorImpl(state,pixels,w,h,rows,count,false);
+}
+EXPORT int kiriSoftAnchorStream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+    return anchorImpl(state,pixels,w,h,rows,count,true);
+}
+
+EXPORT int kiriWideAnchorStream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+    return anchorImpl(state,pixels,w,h,rows,count,2);
+}
