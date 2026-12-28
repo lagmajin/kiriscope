@@ -157,7 +157,9 @@ unittest {
 /// A white validity byte still means the original view provided the pixel.
 size_t recoverBackground(ref ParallaxFrame target, const(ubyte)[] auxRGB,
                          const(ubyte)[] auxDepth, uint width, uint height,
-                         double shift, double pivot=.5, ubyte tolerance=16, int maxEdgeError=-1) {
+                         double shift, double pivot=.5, ubyte tolerance=16, int maxEdgeError=-1,
+                         ubyte[] recovered=null) {
+    enforce(!recovered.length||recovered.length==target.valid.length,"Invalid recovery map");
     enforce(target.valid.length==auxDepth.length && target.rgb.length==auxRGB.length,
             "Mismatched background dimensions");
     auto other=parallaxRGB(auxRGB,auxDepth,width,height,shift,pivot);
@@ -191,6 +193,7 @@ size_t recoverBackground(ref ParallaxFrame target, const(ubyte)[] auxRGB,
             if(!consistent)continue;
         }
         target.rgb[i*3..i*3+3]=other.rgb[i*3..i*3+3];
+        if(recovered.length)recovered[i]=255;
         ++replaced;
     }
     return replaced;
@@ -283,7 +286,8 @@ unittest {
 /// Refine a registered auxiliary projection per horizontal gap using visible
 /// pixels on its farther side. Keep the input fill if evidence is weak.
 size_t refineGaps(ref ParallaxFrame target, ref const ParallaxFrame aux,
-                  int width, int height, int search=8) {
+                  int width, int height, int search=8, ubyte[] recovered=null) {
+    enforce(!recovered.length||recovered.length==target.valid.length,"Invalid recovery map");
     import std.math : abs;
     enforce(width>0 && height>0 && width<=int.max-256 && height<=int.max-256 &&
             search>0 && search<=32, "Invalid gap search");
@@ -330,6 +334,7 @@ size_t refineGaps(ref ParallaxFrame target, ref const ParallaxFrame aux,
                 auto i=row+u,j=size_t(b)*width+a;
                 if(!aux.valid[j]||abs(int(aux.fillDepth[j])-z)>16)continue;
                 target.rgb[3*i..3*i+3]=aux.rgb[3*j..3*j+3];
+                if(recovered.length)recovered[i]=255;
                 ++changed;
             }
         }
@@ -413,4 +418,50 @@ unittest {
     assert(b.rgb[0]==25&&b.rgb[3]==20);
     applyGapRGB(b,a.rgb);
     assert(b.rgb[0]==30&&b.rgb[3]==20);
+}
+
+
+/// Combine direct visibility and independently recovered samples for a model's keep mask.
+ubyte[] inpaintKeep(const(ubyte)[] valid,const(ubyte)[] recovered){
+    enforce(valid.length==recovered.length,"Invalid support");
+    auto keep=new ubyte[valid.length];
+    foreach(i,ref v;keep)v=(valid[i]||recovered[i])?255:0;
+    return keep;
+}
+unittest {
+    ubyte[] v=[255,0,0],r=[0,255,0];
+    assert(inpaintKeep(v,r)==[255,255,0]);
+}
+
+/// Symmetric temporal clamp. Only process holes persisting at the same pixel.
+/// Keep changes when neighboring colors disagree. Uses one frame of lookahead.
+size_t clampGapFlicker(ubyte[] rgb,const(ubyte)[] previous,const(ubyte)[] following,
+    const(ubyte)[] valid,const(ubyte)[] oldValid,const(ubyte)[] nextValid,
+    int tolerance=12){
+    import std.math : abs;
+    enforce(tolerance>=0&&tolerance<=255&&valid.length==oldValid.length&&
+        valid.length==nextValid.length&&rgb.length==3*valid.length&&
+        previous.length==rgb.length&&following.length==rgb.length,"Invalid RGB history");
+    size_t changed;
+    foreach(i,v;valid){
+        if(v||oldValid[i]||nextValid[i])continue;
+        int difference;
+        foreach(c;0..3)difference+=abs(int(previous[i*3+c])-following[i*3+c]);
+        if(difference>3*tolerance)continue;
+        bool edited;
+        foreach(c;0..3){
+            auto j=i*3+c;
+            auto a=previous[j],b=following[j];
+            auto value=clamp(rgb[j],min(a,b),max(a,b));
+            edited|=value!=rgb[j];
+            rgb[j]=value;
+        }
+        changed+=edited;
+    }
+    return changed;
+}
+unittest {
+    ubyte[] rgb=[120,120,120,80,80,80],a=[2,2,2,0,0,0],b=[3,3,3,0,0,0],mask=[0,255];
+    assert(clampGapFlicker(rgb,a,b,mask,mask,mask)==1);
+    assert(rgb==[3,3,3,80,80,80]);
 }

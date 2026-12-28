@@ -1,6 +1,7 @@
 module kiriscope.memory;
 import std.algorithm : max,min;
 import std.exception : enforce;
+import std.math : isFinite;
 import kiriscope.sequence : descriptorCosine;
 
 float[] patchFeature(const(ubyte)[] gray,int width,int height,int x,int y){
@@ -85,4 +86,60 @@ unittest {
     auto p=recoverInMask(m,image,mask,15,15,5,6,4,.9);
     assert(p.found&&p.x==7&&p.y==7);
     assert(!recoverInMask(m,image,mask,15,15,1,1,2,.9).found);
+}
+
+/// Require agreement with the first visible frame after a gap, not just an old view.
+bool verifyGap(const(ubyte)[] current, const(ubyte)[] following, int width, int height,
+               int x,int y,int nextX,int nextY,double peak,bool requireUnique=false){
+    import kiriscope.sequence : matchLocal;
+    if(!(peak>=.6 && peak<=1))return false;
+    auto m=matchLocal(following,current,width,height,nextX,nextY,x,y);
+    if(m.error>24||!isFinite(m.error))return false;
+    if(requireUnique&&(!isFinite(m.alternative)||m.alternative<m.error+3))return false;
+    auto b=matchLocal(current,following,width,height,m.x,m.y,nextX,nextY);
+    return b.error<=24 && (b.x-nextX)^^2+(b.y-nextY)^^2<=2;
+}
+
+/// Fraction of foreground samples within a clipped square around a proposal.
+double maskSupport(const(ubyte)[] mask,int width,int height,int x,int y,int radius=2){
+    enforce(width>0&&height>0&&mask.length==size_t(width)*height&&
+            x>=0&&x<width&&y>=0&&y<height&&radius>=0&&radius<=128,"Invalid support window");
+    int total,good;
+    foreach(v;max(0,y-radius)..min(long(height),long(y)+radius+1))
+        foreach(u;max(0,x-radius)..min(long(width),long(x)+radius+1)){
+            ++total;good+=mask[size_t(v)*width+u]>=128;
+        }
+    return good/double(total);
+}
+
+
+/// Adjust only a weak boundary proposal. Require a textured, already supported neighbor.
+MaskPoint refineMaskPoint(ref const ViewMemory memory,const(ubyte)[] image,
+    const(ubyte)[] mask,int width,int height,MaskPoint point,double threshold=.75){
+    enforce(image.length==mask.length&&threshold>=-1&&threshold<=1,"Invalid refinement");
+    if(!point.found || maskSupport(mask,width,height,point.x,point.y)>=.6)return point;
+    MaskPoint result;
+    foreach(v;max(0,point.y-3)..min(long(height),long(point.y)+4))
+        foreach(u;max(0,point.x-3)..min(long(width),long(point.x)+4)){
+            int x=cast(int)u,y=cast(int)v;
+            if(mask[v*width+u]<128||maskSupport(mask,width,height,x,y)<.6)continue;
+            auto desc=patchFeature(image,width,height,x,y);
+            if(!desc.length||!memory.length)continue;
+            auto score=memory.score(desc);
+            if(score>=threshold&&score>result.similarity)result=MaskPoint(x,y,true,score);
+        }
+    return result;
+}
+
+unittest {
+    ubyte[] mask=new ubyte[225],image=new ubyte[225];
+    foreach(y;0..15)foreach(x;7..15)mask[y*15+x]=255;
+    image[7*15+8]=255;
+    ViewMemory m;
+    assert(m.remember(0,patchFeature(image,15,15,8,7)));
+    auto q=refineMaskPoint(m,image,mask,15,15,MaskPoint(6,7,true));
+    assert(q.found&&q.x==8&&q.y==7);
+    assert(maskSupport(mask,15,15,0,0)==0);
+    assert(!verifyGap(image,image,15,15,8,7,8,7,.5));
+    assert(verifyGap(image,image,15,15,8,7,8,7,.8));
 }
