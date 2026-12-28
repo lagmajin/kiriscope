@@ -948,6 +948,8 @@ struct ReturnBank {
     private struct Record {int id,frame;PersonObservation obs;}
     private Record[] records;
     int horizon=75;
+    double minimumSimilarity=.8;
+    double acceptedSimilarity=double.nan;
     private void expire(int frame){
         size_t keep;
         foreach(r;records)if(frame-r.frame<=horizon)records[keep++]=r;
@@ -961,8 +963,9 @@ struct ReturnBank {
     int enter(int frame,PersonObservation first,PersonObservation now){
         import std.math : abs;
         expire(frame);
+        acceptedSimilarity=double.nan;
         if(first.x>.4f*first.height||now.x<=first.x+.06f*first.height)return 0;
-        double best=.8;
+        double best=minimumSimilarity;
         size_t index=records.length;
         foreach(i,r;records){
             if(frame<=r.frame||abs(now.y-r.obs.y)>.65f*r.obs.height||
@@ -971,6 +974,7 @@ struct ReturnBank {
             if(score>best){best=score;index=i;}
         }
         if(index==records.length)return 0;
+        acceptedSimilarity=best;
         int id=records[index].id;
         records[index]=records[$-1];
         records.length--;
@@ -983,7 +987,11 @@ unittest{
     auto c=PersonObservation(12,42,52,.9f,[1f,0f]);
     b.leave(3,10,a);
     assert(!b.enter(12,a,a));
+    b.minimumSimilarity=1;
+    assert(!b.enter(29,a,c));
+    b.minimumSimilarity=.8;
     assert(b.enter(30,a,c)==3);
+    assert(b.acceptedSimilarity==1);
     assert(!b.enter(31,a,c));
     b.leave(4,32,a);
     assert(!b.enter(120,a,c));

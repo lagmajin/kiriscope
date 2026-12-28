@@ -1239,3 +1239,39 @@ unittest{
     foreach(i,ref v;image)v=i%2?255:130;
     assert(contourGlass(image,12,.1,5)[66]==0);
 }
+
+/// Combine local semantic evidence with dark contours and connected detail.
+ubyte[] semanticGlass(const(ubyte)[] rgb,int width,double scene,
+    const(float)[] evidence,float threshold){
+    auto detail=supportedGlass(rgb,width,scene,12);
+    auto contour=contourGlass(rgb,width,scene,8);
+    enforce(evidence.length==detail.length);
+    foreach(i,ref p;detail)
+        if(evidence[i]<threshold)p=contour[i];
+    return detail;
+}
+unittest{
+    auto image=new ubyte[12*12*3];
+    foreach(i,ref v;image)v=i%2?255:130;
+    auto e=new float[144];
+    e[]=0;
+    assert(semanticGlass(image,12,.1,e,-.03f)[66]==1);
+    e[]=-.05f;
+    assert(semanticGlass(image,12,.1,e,-.03f)[66]==0);
+}
+
+/// Scale causal correction by stationary evidence or a reversible motion match.
+float motionStrand(float older,float previous,float current,float change,
+                   float confidence,int distance){
+    import std.algorithm : clamp;
+    import std.math : abs;
+    float trust=distance==0?clamp(1-8*change,0f,1f):
+        clamp(confidence,0f,1f)/(1+.5f*distance);
+    trust*=clamp(1-4*abs(current-previous),0f,1f);
+    return current+trust*(strandBand(older,previous,current)-current);
+}
+unittest{
+    assert(motionStrand(.7f,.7f,.7f,0,0,1)==.7f);
+    assert(motionStrand(.7f,.7f,.7f,0,0,0)>.7f);
+    assert(motionStrand(.7f,.7f,.7f,.5f,0,0)==.7f);
+}

@@ -279,3 +279,13 @@ CudaPatchStream.kernel に kiriShortStream を指定すると、呼び出し側�
 contourGlass(rgb, width, scene, radius) は supportedGlass の候補のうち暗い画素が近くに3個以上あるものを残す。半径は0〜32画素。明るいガラスまで消えるため、背景の誤検出を優先して減らす試験用。
 
 PersonGallery.directional を有効にしたとき exitMargin は身長に対する端からの距離の上限。既定0.25。ReturnBank は画面端ごとに作り、端から内側を正の x とする。退出時に leave(id, frame, observation)、新規検出が内側へ進んだら enter(frame, first, now) を呼ぶ。戻り値0は該当なし。採用した候補は一度で消費し、既定75枚で期限切れ。カットではReturnBankを作り直す。特徴量の次元はそろえる。shirtColorShare はRGB各4段階のヒストグラムで同一階調の3成分を除いた割合。無彩色の衣服や似た服の場合は再照合に限界がある。
+
+## GPUでの座標変換と信頼度の利用
+
+CudaPatchStream.kernel に kiriDeviceStream を指定する。幅・高さは32767以下。入力は int[4] のまま送り、カーネル内で探索後の2座標を short2 に変換する。範囲外の照会は負の印を返して元の行を保持する。CPUでは2成分を元の行に戻す。入口を切り替える前に close する。
+
+semanticGlass(rgb, width, scene, evidence, threshold) は画素ごとの候補スコアを受け取る。しきい値以上なら連結した細部を許し、それ以外は暗い輪郭も要求する。Labでは未検出のスコアを−1とし、重複候補には最大値を用いた。
+
+ReturnBank.minimumSimilarity は再入場で要求するコサイン類似度の下限で、既定0.8を厳密に超える候補を使う。enter 直後の acceptedSimilarity は不採用時に NaN。退出と再入場で同じモデル、次元、前処理を使う。
+
+motionStrand(older, previous, current, change, confidence, distance) は元の3枚のα、基礎マスクの絶対変化量（0〜1）、strandConfidence、strandSource のマンハッタン距離を取る。静止時は変化量、移動時は往復一致と距離で strandBand の補正量を調節する。カット直後の2枚は呼び出し側で素通しする。素材によって悪化があるため明示的に選択する。
