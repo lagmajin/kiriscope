@@ -398,7 +398,7 @@ struct RefractedBlock {
     float transmission=1;
 }
 RefractedBlock fitRefraction(const(KeyRGB)[] obs,const(KeyRGB)[] plate,int width,
-    int x,int y,int radius){
+    int x,int y,int radius,bool evenGrid=false){
     enforce(width>0&&obs.length==plate.length&&obs.length<=int.max&&obs.length%width==0&&
         radius>=0&&radius<=64&&x>=radius&&y>=radius&&long(x)+8+radius<=width&&
         long(y)+8+radius<=obs.length/width,"Invalid refraction area");
@@ -406,7 +406,7 @@ RefractedBlock fitRefraction(const(KeyRGB)[] obs,const(KeyRGB)[] plate,int width
     double best=double.max;
     foreach(dy;-radius..radius+1)foreach(dx;-radius..radius+1){
         double dot=0,energy=0;
-        foreach(v;0..8)for(int u=v%2;u<8;u+=2){
+        for(int v=0;v<8;v+=evenGrid?2:1)for(int u=v%2;u<8;u+=2){
             int i=(y+v)*width+x+u,j=i+dy*width+dx;
             foreach(c;0..3){
                 dot+=obs[i][c]*plate[j][c];
@@ -467,4 +467,32 @@ unittest {
     assert(ridgeLight(o,t)[0]==.25f);
     o[1]=o[0];
     assert(ridgeLight(o,t)[0]==.75f);
+}
+
+
+/// Four axial neighbors followed by the two opposite diagonal pairs.
+KeyRGB diagonalLight(const(KeyRGB)[] obs,const(KeyRGB)[] trans,float threshold=.35f){
+    import std.algorithm : min,max;
+    enforce(obs.length==8&&trans.length==8&&threshold>=0,"Expected eight neighbors and a nonnegative threshold");
+    auto light=ridgeLight(obs[0..4],trans[0..4],1);
+    foreach(i;[4,6]){
+        float a=0,b=0;
+        foreach(c;0..3){
+            a=max(a,obs[i][c]-trans[i][c]);
+            b=max(b,obs[i+1][c]-trans[i+1][c]);
+        }
+        if(min(a,b)>threshold)foreach(c;0..3){
+            float pair=(obs[i][c]-trans[i][c]+obs[i+1][c]-trans[i+1][c])*.5f;
+            light[c]=max(light[c],clamp(pair,0f,1f));
+        }
+    }
+    return light;
+}
+unittest {
+    KeyRGB[8] a,b;
+    foreach(i;0..8){a[i]=[0,0,0];b[i]=a[i];}
+    a[4]=[1,1,1];
+    assert(diagonalLight(a,b)[0]==0);
+    a[5]=a[4];
+    assert(diagonalLight(a,b)[0]==1);
 }

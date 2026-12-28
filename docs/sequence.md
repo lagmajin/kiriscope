@@ -145,3 +145,10 @@ assert(restored == doc);
 - sequence.guardedJointDepth は jointDepth の先頭6引数にフロー往復誤差(px)と生深度差の閾値(既定0.01)を続ける。幅0.08以上かつ速さ1px以上の境界で往復誤差0.5px超または深度差超過なら現在値を返す。その他の危険な対応は呼び出し側で除く。
 - keying.ridgeLight(obs, trans, gain) は線形RGBの左右、上下の順に観測と透過予測を渡す。対向2点とも最大チャンネル残差が0.35超ならその方向の明るさを補う。gain は0〜1で既定0.5。透過予測に加えてクランプする。
 - memory.candidateWeight(distance, score, center, local, globalScore, margin) は候補と予測中心の guidedScore 差が margin 以上で、近傍の意味類似度が広域最高値から0.1以内の場合だけ最大0.5pxの補正係数を返す。中心が無効なら NaN を渡す。棄却時は係数0で追跡位置を保持する。
+
+## 復帰と方向判定
+
+- memory.returnEvidence(gray, width, height, x, y, anchor) は遮蔽前の patchFeature と予測位置±3pxの最大相関を返す。無効なら −1。低相関で DINOv2 を省く場合も追跡位置は保持できる。モデル推論前の選別と復帰の確定は別の操作。
+- memory.confirmReturn(seen, similarity, threshold, required) は先頭が復帰候補の窓を使う。例として3フレーム中2票なら2フレームの遅延を伴う。先頭の可視は必須。各票には可視かつ閾値以上の相関が必要。欠測は seen=false とする。
+- sequence.directionalDepth(current, history, raw, filtered, width, gx, gy, vx, vy, fb, limit) には深度の空間差分、フローと往復誤差を渡す。境界法線方向の速度が limit 以下で往復誤差が小さい場合に補正上限を0.006に広げる。勾配が弱い場合は guardedJointDepth に戻す。
+- keying.diagonalLight(obs, trans, threshold) に左右、上下、左上と右下、右上と左下の線形RGBを渡す。斜めの対の両端が閾値を超えた場合だけ軸方向の推定を引き上げる。fitRefraction の evenGrid=true はブロック内の偶数行かつ偶数列だけで屈折を推定する評価用指定。既定の市松サンプリングは維持。

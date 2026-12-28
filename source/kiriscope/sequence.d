@@ -778,3 +778,19 @@ unittest {
     assert(guardedJointDepth(.5f,.51f,.5f,.51f,.1f,2,.6f)==.5f);
     assert(guardedJointDepth(.5f,.51f,.515f,.51f,.1f,2,0)==.5f);
 }
+
+/// Motion along the depth gradient crosses the edge. Tangential motion does not.
+float directionalDepth(float current,float history,float raw,float filtered,float width,
+                       float gx,float gy,float vx,float vy,float fb,float limit=.5f){
+    import std.math : abs,hypot;
+    enforce(limit>=0,"Invalid normal speed");
+    float speed=cast(float)hypot(vx,vy);
+    auto grad=hypot(gx,gy);
+    if(width>=.08f&&speed>=1&&grad>.001&&abs(vx*gx+vy*gy)<=limit*grad&&fb<=.5f)
+        return jointDepth(current,history,raw,filtered,width,speed,.006f);
+    return guardedJointDepth(current,history,raw,filtered,width,speed,fb);
+}
+unittest {
+    assert(directionalDepth(.5f,.52f,.515f,.51f,.2f,1,0,2,0,0)==.5f);
+    assert(directionalDepth(.5f,.52f,.515f,.51f,.2f,1,0,0,2,0)>.5f);
+}

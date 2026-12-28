@@ -326,3 +326,35 @@ unittest {
     assert(candidateWeight(2,.8,.79,.8,.85)==0);
     assert(candidateWeight(2,.8,.7,.5,.85)==0);
 }
+
+/// Best normalized patch correlation in a small window around a proposed return.
+double returnEvidence(const(ubyte)[] gray,int width,int height,int x,int y,const(float)[] anchor){
+    if(!anchor.length)return -1;
+    double score=-1;
+    foreach(dy;-3..4)foreach(dx;-3..4){
+        auto sample=patchFeature(gray,width,height,x+dx,y+dy);
+        if(sample.length)score=max(score,descriptorCosine(anchor,sample));
+    }
+    return score;
+}
+unittest {
+    ubyte[256] image;
+    foreach(i,ref v;image)v=cast(ubyte)i;
+    assert(returnEvidence(image,16,16,8,8,patchFeature(image,16,16,8,8))>.99);
+    assert(returnEvidence(image,16,16,8,8,null)==-1);
+}
+
+/// Defer publication until the requested window is complete. Missing samples fail.
+bool confirmReturn(const(bool)[] seen,const(double)[] similarity,double threshold,int required){
+    enforce(seen.length==similarity.length&&required>0&&required<=seen.length&&
+        threshold>=-1&&threshold<=1,"Invalid confirmation window");
+    if(!seen[0])return false;
+    int votes;
+    foreach(i,v;seen)if(v&&similarity[i]>=threshold)++votes;
+    return votes>=required;
+}
+unittest {
+    assert(confirmReturn([true,false,true],[.8,.9,.7],.6,2));
+    assert(!confirmReturn([true,false,true],[.8,.9,.7],.6,3));
+    assert(!confirmReturn([false,true,true],[.8,.9,.7],.6,2));
+}
