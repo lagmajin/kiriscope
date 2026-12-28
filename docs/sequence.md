@@ -152,3 +152,10 @@ assert(restored == doc);
 - memory.confirmReturn(seen, similarity, threshold, required) は先頭が復帰候補の窓を使う。例として3フレーム中2票なら2フレームの遅延を伴う。先頭の可視は必須。各票には可視かつ閾値以上の相関が必要。欠測は seen=false とする。
 - sequence.directionalDepth(current, history, raw, filtered, width, gx, gy, vx, vy, fb, limit) には深度の空間差分、フローと往復誤差を渡す。境界法線方向の速度が limit 以下で往復誤差が小さい場合に補正上限を0.006に広げる。勾配が弱い場合は guardedJointDepth に戻す。
 - keying.diagonalLight(obs, trans, threshold) に左右、上下、左上と右下、右上と左下の線形RGBを渡す。斜めの対の両端が閾値を超えた場合だけ軸方向の推定を引き上げる。fitRefraction の evenGrid=true はブロック内の偶数行かつ偶数列だけで屈折を推定する評価用指定。既定の市松サンプリングは維持。
+
+## 実測時間に基づく制御と復帰の再試行
+
+- memory.InferenceBudget は候補ごとに threshold(target, missing) でパッチ相関の下限を選び、処理後に observe(ms) へ推論時間の合計を渡す。省略時も0を渡す。target は候補当たりの目標ミリ秒、missing は未計算の特徴マップ数。移動平均で調整するため時間上限の保証はない。
+- sequence.trustedCorrection(current, proposed, confidence, floor) は動体境界で directionalDepth の出力を現在値へ戻す強さを調整する。floor 以下は現在値、信頼度1で提案値をそのまま使う。
+- keying.separateGlass は位置合わせ済み線形RGBから共通の透過率と色別の加算光を推定する。robustGlass の transmission を localReflection に画素ごとに渡すと細い反射を残せる。GlassLayer.composite に屈折位置での新背景色を渡す。背景の濃淡差が乏しいと分離できず、旧背景も残り得る。
+- memory.retryReturn(seen, scores, threshold, both) は2連続可視の確認フレーム番号を窓先頭からの相対値で返す。未確定は−1。既定は先頭だけ相関を要求し、both=true で両方に要求する。保留中は遮蔽前の基準パッチを維持して窓を延ばす。

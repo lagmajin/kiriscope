@@ -496,3 +496,76 @@ unittest {
     a[5]=a[4];
     assert(diagonalLight(a,b)[0]==1);
 }
+
+/// Linear RGB after alignment. One transmission, three reflected channels per block.
+struct GlassLayer {
+    float transmission;
+    KeyRGB reflection;
+    KeyRGB composite(KeyRGB plate) const {
+        KeyRGB result;
+        foreach(c;0..3)result[c]=clamp(transmission*plate[c]+reflection[c],0f,1f);
+        return result;
+    }
+}
+GlassLayer separateGlass(const(KeyRGB)[] observed,const(KeyRGB)[] plate,bool intercept=true){
+    enforce(observed.length&&observed.length==plate.length,"Expected aligned samples");
+    double[3] x=0,y=0;
+    double xy=0,xx=0;
+    foreach(i,p;plate)foreach(c;0..3){
+        double v=p[c],u=observed[i][c];
+        x[c]+=v;y[c]+=u;xy+=v*u;xx+=v*v;
+    }
+    double n=plate.length;
+    if(intercept)foreach(c;0..3){
+        xy-=x[c]*y[c]/n;
+        xx-=x[c]*x[c]/n;
+    }
+    if(intercept&&xx<1e-6*n)return separateGlass(observed,plate,false);
+    GlassLayer r;
+    r.transmission=xx>1e-12?cast(float)clamp(xy/xx,0.,1.):0;
+    foreach(c;0..3)r.reflection[c]=intercept?cast(float)clamp((y[c]-r.transmission*x[c])/n,0.,1.):0;
+    return r;
+}
+unittest {
+    KeyRGB[2] b=[[0,0,0],[1,1,1]],o=[[.25f,0,0],[.75f,.5f,.5f]];
+    auto r=separateGlass(o,b);
+    assert(r.transmission==.5f&&r.reflection==o[0]&&r.composite(b[1])==o[1]);
+    assert(separateGlass(b[1..2],b[1..2]).transmission==1);
+}
+
+/// Estimate transmission from the median slope of disjoint sample pairs.
+/// Return the per-pixel positive residual separately to retain narrow highlights.
+GlassLayer robustGlass(const(KeyRGB)[] observed,const(KeyRGB)[] plate){
+    import std.algorithm : sort;
+    enforce(observed.length&&observed.length==plate.length,"Expected aligned samples");
+    double[] slopes;
+    foreach(i;0..plate.length/2){
+        auto j=plate.length-1-i;
+        double xy=0,xx=0;
+        foreach(c;0..3){
+            double d=plate[i][c]-plate[j][c];
+            xy+=d*(observed[i][c]-observed[j][c]);xx+=d*d;
+        }
+        if(xx>1e-5)slopes~=xy/xx;
+    }
+    if(slopes.length<4)return separateGlass(observed,plate);
+    slopes.sort;
+    return GlassLayer(cast(float)clamp(slopes[$/2],0.,1.),[0,0,0]);
+}
+GlassLayer localReflection(float transmission,KeyRGB observation,KeyRGB plate){
+    enforce(transmission>=0&&transmission<=1,"Invalid transmission");
+    GlassLayer r;
+    r.transmission=transmission;
+    foreach(c;0..3)r.reflection[c]=clamp(observation[c]-transmission*plate[c],0f,1f);
+    return r;
+}
+unittest {
+    KeyRGB[10] b,o;
+    foreach(i;0..10){
+        float x=i/16f;
+        b[i]=[x,x,x];o[i]=[x*.5f,x*.5f,x*.5f];
+    }
+    o[0][0]=1;
+    assert(robustGlass(o,b).transmission==.5f);
+    assert(localReflection(.5f,o[0],b[0]).reflection[0]==1);
+}

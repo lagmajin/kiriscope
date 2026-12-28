@@ -794,3 +794,13 @@ unittest {
     assert(directionalDepth(.5f,.52f,.515f,.51f,.2f,1,0,2,0,0)==.5f);
     assert(directionalDepth(.5f,.52f,.515f,.51f,.2f,1,0,0,2,0)>.5f);
 }
+
+/// Modulate the motion-compensated correction at moving edges only.
+float trustedCorrection(float current,float proposed,float confidence,float floor=.8f){
+    enforce(confidence>=0&&confidence<=1&&floor>=0&&floor<1,"Invalid history confidence");
+    return current+(proposed-current)*max(0f,(confidence-floor)/(1-floor));
+}
+unittest {
+    assert(trustedCorrection(.5f,.51f,.6f)==.5f);
+    assert(trustedCorrection(.5f,.51f,1)==.51f);
+}

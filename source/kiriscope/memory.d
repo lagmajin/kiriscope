@@ -358,3 +358,38 @@ unittest {
     assert(!confirmReturn([true,false,true],[.8,.9,.7],.6,3));
     assert(!confirmReturn([false,true,true],[.8,.9,.7],.6,2));
 }
+
+/// Feedback in milliseconds per candidate. Cached features have zero inference cost.
+struct InferenceBudget {
+    private double mean=0;
+    void observe(double ms){
+        enforce(ms>=0&&isFinite(ms),"Invalid inference time");
+        mean=.9*mean+.1*ms;
+    }
+    double threshold(double target,int missing) const {
+        enforce(target>0&&missing>=0&&missing<=2,"Invalid budget");
+        if(!missing)return .35;
+        return mean>target?.70:mean>.75*target?.55:.35;
+    }
+}
+unittest {
+    InferenceBudget b;
+    assert(b.threshold(10,2)==.35);
+    b.observe(110);
+    assert(b.threshold(10,2)==.70&&b.threshold(10,0)==.35);
+}
+
+/// First confirmed position, or -1 if still pending. Consume only through confirmation.
+int retryReturn(const(bool)[] seen,const(double)[] scores,double threshold=.55,bool both=false){
+    enforce(scores.length==seen.length&&threshold>=-1&&threshold<=1,"Invalid retry window");
+    foreach(i;1..cast(int)seen.length){
+        if(seen[i-1]&&seen[i]&&scores[i-1]>=threshold&&(!both||scores[i]>=threshold))
+            return i;
+    }
+    return -1;
+}
+unittest {
+    assert(retryReturn([true,true,true],[.1,.7,.2])==2);
+    assert(retryReturn([true,true,true],[.1,.7,.2],.55,true)==-1);
+    assert(retryReturn([true,false,true],[.9,.9,.9])==-1);
+}
