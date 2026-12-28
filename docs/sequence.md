@@ -173,3 +173,10 @@ assert(restored == doc);
 - sequence.balancedMotionDepth(current, raw, history, filtered, width, speed, roundTrip, retain) は動きが大きい場合に既存補正を retain 倍に縮小し、安定域では反転を抑える。正規化深度と位置合わせ済みの履歴を使用。実験では retain=0.995 を比較。motionSafeDepth と selectiveDepth は履歴棄却を強める比較用。
 - keying.glassAffinity は基準ブロックとの透過率および屈折変位の差から重みを返す。glassWindow に掛けて合計で正規化する。変位だけを見る場合は二つの透過率に同じ値を渡す。stableReflection は位置合わせ済み8×8で加算光がほぼ一定かを判定する。
 - memory.matchPair(first, second, minimum) は二物体に属する点ごとに、現在の検出マスク番号0、1または欠測−1を渡す。返り値0なら順対応、1なら逆対応、−1なら保留し以前のIDを保持する。同一マスクの重複割当を避ける二物体用の処理。物体検出や未知の点のグループ分けは呼び出し側で行う。
+
+## 選別、時間信頼度、屈折境界、複数物体
+
+- memory.changeFraction はグレーの連続2枚を動き探索なしで比較し、変化したブロックの比率を返す。motionSchedule の入力に使う。間引き区間の中点で bridgeVisible を使うと前後いずれかが可視なら採用する。誤可視が増えるため任意指定とする。
+- sequence.temporalTrust はワープ済みの前回信頼度、正規化深度差、フロー往復誤差、8bit濃淡差の絶対値から信頼度を更新する。初回と対応不能点は0。temporalBlend は平坦部の小差だけ信頼度に応じて履歴を追加する。
+- keying.contrastOffset は8角ブロックの偶数行偶数列で局所色差を照合する。透過率0.6を仮定した変位候補なので、透過率と加算光は separateGlass で再推定する。refractionBreak は左右の変位差と、検証画素で相手の変位へ置き換えたときの誤差増加を両側で確認する。
+- memory.foregroundSeeds は単色背景を仮定し、既知の1〜4物体を初期化する。1物体9点、各点は時刻0、x、yの順。初期化は最大65536画素、各辺1024以下。segmentSeeds には追跡後の x、y、可視度を物体別に連続して渡す。返り値は0が背景または保留、1以上が初期グループに対応するID。背景が画面内の最頻濃度でない場合や初期から物体が重なる場合は不向き。

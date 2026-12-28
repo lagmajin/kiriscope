@@ -621,3 +621,47 @@ unittest {
     foreach(i;20..32)o[i]=[1,0,0];
     assert(!stableReflection(o,p,1));
 }
+
+/// An offset jump is supported if each block explains its own held-out samples better.
+/// Each input is a mean absolute prediction error on the same linear RGB scale.
+bool refractionBreak(int dx,int dy,float ownA,float otherA,float ownB,float otherB,float margin=.005f){
+    enforce(margin>=0&&ownA>=0&&ownB>=0&&otherA>=0&&otherB>=0,"Invalid validation loss");
+    return double(dx)*dx+double(dy)*dy>=9&&otherA-ownA>margin&&otherB-ownB>margin;
+}
+unittest {
+    assert(refractionBreak(4,0,.01f,.1f,.02f,.08f));
+    assert(!refractionBreak(4,0,.01f,.1f,.08f,.08f));
+}
+
+/// Match local color differences, removing a constant additive reflection.
+/// Input is the even/even lattice of an 8x8 block.
+RefractedBlock contrastOffset(const(KeyRGB)[] obs,const(KeyRGB)[] plate,int width,int x,int y,int radius){
+    enforce(width>0&&obs.length==plate.length&&obs.length<=int.max&&obs.length%width==0&&
+        radius>=0&&radius<=64&&x>=radius&&y>=radius&&long(x)+8+radius<=width&&
+        long(y)+8+radius<=obs.length/width,"Invalid contrast block");
+    RefractedBlock result;
+    double best=double.max;
+    foreach(dy;-radius..radius+1)foreach(dx;-radius..radius+1){
+        double cost=0;
+        foreach(j;0..16){
+            int i=(y+2*(j/4))*width+x+2*(j%4);
+            int h=i+(j%4<3?2:2*width);
+            if(j==15)continue;
+            double err=0;
+            foreach(c;0..3){
+                double delta=obs[h][c]-obs[i][c]-.6*(plate[h+dy*width+dx][c]-plate[i+dy*width+dx][c]);
+                err+=delta*delta;
+            }
+            cost+=min(.003,err);
+        }
+        if(cost<best){best=cost;result=RefractedBlock(dx,dy,.6f);}
+    }
+    return result;
+}
+unittest {
+    KeyRGB[100] a,b;
+    foreach(i;0..100){float z=(i*i%71)/71f;b[i]=[z,z,z];}
+    foreach(i;0..99){float z=.6f*b[i+1][0]+.1f;a[i]=[z,z,z];}
+    auto r=contrastOffset(a,b,10,1,1,1);
+    assert(r.dx==1&&r.dy==0);
+}

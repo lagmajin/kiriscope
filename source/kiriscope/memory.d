@@ -504,3 +504,113 @@ unittest {
     assert(matchPair([0],[0])== -1);
     assert(matchPair([-1],[-1])== -1);
 }
+
+/// Zero-displacement residual sampled on a regular 16px lattice.
+double changeFraction(const(ubyte)[] prev,const(ubyte)[] cur,int width){
+    import std.math : abs;
+    enforce(width>=32&&prev.length==cur.length&&cur.length%width==0&&cur.length/width>=32&&cur.length<int.max,"Invalid gray frames");
+    int count,changed;
+    for(int y=8;y<cur.length/width-14;y+=16)for(int x=8;x<width-14;x+=16){
+        int sad;
+        for(int v=0;v<8;v+=2)for(int u=0;u<8;u+=2){
+            int i=(y+v)*width+x+u;
+            sad+=abs(int(cur[i])-prev[i]);
+        }
+        changed+=sad>320;
+        ++count;
+    }
+    return double(changed)/count;
+}
+unittest {
+    ubyte[1024] a,b;b[]=30;
+    assert(changeFraction(a,a,32)==0&&changeFraction(a,b,32)==1);
+}
+
+/// Resolve an ambiguous midpoint by keeping a visible endpoint on either side.
+bool bridgeVisible(bool left,bool right){return left||right;}
+unittest {assert(bridgeVisible(false,true)&&!bridgeVisible(false,false));}
+
+/// Foreground against a dominant gray background. Zero means background.
+/// Label foreground by the nearest visible tracked seed, leaving distant pixels unknown.
+ubyte[] segmentSeeds(const(ubyte)[] gray,int width,const(float)[] xyz,int perObject,
+                     int tolerance=5,int radius=64){
+    import std.math : abs;
+    enforce(width>0&&gray.length&&gray.length%width==0&&gray.length<int.max&&
+        perObject>0&&xyz.length&&xyz.length%3==0&&xyz.length/3%perObject==0&&
+        xyz.length/3/perObject<=255&&tolerance>=0&&radius>0,"Invalid foreground seeds");
+    int[256] hist;
+    int bg;
+    foreach(v;gray)if(++hist[v]>hist[bg])bg=v;
+    auto mask=new ubyte[gray.length];
+    foreach(i,v;gray){
+        if(abs(int(v)-bg)<=tolerance)continue;
+        float best=float(radius)*radius;
+        foreach(j;0..xyz.length/3){
+            if(!(xyz[3*j+2]>.5f))continue;
+            float dx=float(i%width)-xyz[3*j],dy=float(i/width)-xyz[3*j+1];
+            float d=dx*dx+dy*dy;
+            if(d<best){best=d;mask[i]=cast(ubyte)(1+j/perObject);}
+        }
+    }
+    return mask;
+}
+unittest {
+    ubyte[] gray=[0,90,0,0,0,120,0,0,0,200,0,0];
+    float[] seeds=[1,0,1,5,0,1,9,0,1];
+    auto m=segmentSeeds(gray,12,seeds,1);
+    assert(m[1]==1&&m[5]==2&&m[9]==3&&m[0]==0);
+}
+// Farthest-first initialization, then Lloyd iterations on foreground coordinates.
+float[] foregroundSeeds(const(ubyte)[] frame,int width,int count){
+    import std.math : abs;
+    enforce(width>0&&frame.length&&frame.length%width==0&&frame.length<=65536&&width<=1024&&frame.length/width<=1024&&count>=1&&count<=4,"Invalid foreground dimensions");
+    int[256] hist;
+    int bg;
+    foreach(v;frame)if(++hist[v]>hist[bg])bg=v;
+    int[] fg;
+    foreach(i,v;frame)if(abs(int(v)-bg)>5)fg~=cast(int)i;
+    enforce(fg.length>=count*9);
+    int[4] x,y;
+    int[][4] groups;
+    foreach(k;0..count){
+        int best=-1;
+        foreach(p;fg){
+            int dist=int.max;
+            foreach(j;0..k){
+                int dx=p%width-x[j],dy=p/width-y[j];
+                dist=min(dist,dx*dx+dy*dy);
+            }
+            if(dist>best){best=dist;x[k]=p%width;y[k]=p/width;}
+        }
+    }
+    foreach(pass;0..12){
+        foreach(ref g;groups)g.length=0;
+        foreach(p;fg){
+            int best=int.max,idx;
+            foreach(k;0..count){
+                int dx=p%width-x[k],dy=p/width-y[k];
+                if(dx*dx+dy*dy<best){best=dx*dx+dy*dy;idx=k;}
+            }
+            groups[idx]~=p;
+        }
+        foreach(k;0..count){
+            int sx,sy;
+            foreach(p;groups[k]){sx+=p%width;sy+=p/width;}
+            enforce(groups[k].length>=9);
+            x[k]=sx/cast(int)groups[k].length;y[k]=sy/cast(int)groups[k].length;
+        }
+    }
+    float[] seeds;
+    foreach(k;0..count)foreach(j;0..9){
+        auto p=groups[k][((j*5+4)%9*2+1)*groups[k].length/18];
+        seeds~=[0f,float(p%width),float(p/width)];
+    }
+    return seeds;
+}
+
+unittest {
+    ubyte[128] a;
+    foreach(i;0..4)foreach(j;0..3){a[i*16+j]=50;a[i*16+12+j]=100;}
+    auto q=foregroundSeeds(a,16,2);
+    assert(q.length==54&&q[1]<4&&q[28]>=12);
+}

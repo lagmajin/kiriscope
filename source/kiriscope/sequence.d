@@ -858,3 +858,23 @@ float balancedMotionDepth(float current,float raw,float history,float filtered,f
 unittest {
     assert(balancedMotionDepth(.5f,.51f,.51f,.51f,0,2,0,.5f)==.505f);
 }
+
+/// Reliability accumulated along the backward flow; reject occlusion immediately.
+float temporalTrust(float prior,float residual,float roundTrip,float grayDelta){
+    import std.math : abs;
+    enforce(prior>=0&&prior<=1&&roundTrip>=0&&grayDelta>=0,"Invalid confidence inputs");
+    if(abs(residual)>.025f||roundTrip>.75f||grayDelta>12)return 0;
+    float evidence=(1-abs(residual)/.025f)*(1-roundTrip/.75f)*(1-grayDelta/12);
+    return .7f*prior+.3f*evidence;
+}
+float temporalBlend(float current,float history,float filtered,float width,float confidence,float gain){
+    import std.math : abs;
+    enforce(confidence>=0&&confidence<=1&&gain>=0&&gain<=1,"Invalid confidence or gain");
+    if(width>=.08f||abs(history-current)>.02f)return filtered;
+    return filtered+gain*confidence*(history-filtered);
+}
+unittest {
+    assert(temporalTrust(1,.1f,0,0)==0);
+    assert(temporalTrust(0,0,0,0)==.3f);
+    assert(temporalBlend(.5f,.51f,.5f,.1f,1,1)==.5f);
+}
