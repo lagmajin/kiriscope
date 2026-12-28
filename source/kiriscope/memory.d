@@ -636,3 +636,18 @@ unittest {
     float[] p=[0,0,0,4,6,1,5,8,1];
     assert(expandTracks(p,[0,2,3],1)==[0,0,0,2,3,1,4,6,1,5,8,1]);
 }
+
+/// Lower and upper sample indices for a GPU gather, including the last frame.
+int[] gatherPairs(const(int)[] ids){
+    enforce(ids.length>=2&&ids[0]==0&&ids[$-1]>0&&ids[$-1]<int.max/2,"Invalid endpoints");
+    foreach(i;1..ids.length)enforce(ids[i]>ids[i-1],"Invalid frame order");
+    auto pairs=new int[2*(ids[$-1]+1)];
+    foreach(i;1..cast(int)ids.length){
+        foreach(t;ids[i-1]..ids[i]){
+            pairs[2*t]=i-1;pairs[2*t+1]=i;
+        }
+    }
+    pairs[$-2..$]=cast(int)ids.length-1;
+    return pairs;
+}
+unittest {assert(gatherPairs([0,2,3])==[0,1,0,1,1,2,2,2]);}

@@ -908,3 +908,37 @@ unittest {
     ubyte[1470] rgb;
     assert(backgroundOffset(a,b,rgb,rgb)==.05f);
 }
+
+/// Match the current frame to the previous one with a robust translation estimate.
+struct CameraStep { int dx,dy; float mismatch; bool cut; }
+CameraStep cameraStep(const(ubyte)[] prev,const(ubyte)[] now,int w,int radius=12,float limit=.45f){
+    import std.math : abs;
+    enforce(w>0&&now.length==prev.length&&now.length%w==0&&now.length<int.max&&
+            radius>=0&&radius<=64&&w>2*radius&&now.length/w>2*radius&&limit>=0&&limit<=1,"Invalid camera input");
+    int h=cast(int)now.length/w;
+    CameraStep result;
+    double best=double.max;
+    foreach(dy;-radius..radius+1)foreach(dx;-radius..radius+1){
+        long error,count,failed;
+        for(int y=radius;y<h-radius;y+=8)for(int x=radius;x<w-radius;x+=8){
+            int i=y*w+x;
+            int delta=abs(int(now[i])-prev[i+dy*w+dx]);
+            error+=min(delta,40);
+            failed+=delta>32;
+            ++count;
+        }
+        double score=double(error)/count+.001*(abs(dx)+abs(dy));
+        if(score<best){
+            best=score;
+            float fraction=float(failed)/count;
+            result=CameraStep(dx,dy,fraction,fraction>limit);
+        }
+    }
+    return result;
+}
+unittest {
+    ubyte[1024] a,b;b[]=255;
+    assert(cameraStep(a,b,32).cut);
+    auto p=cameraStep(a,a,32);
+    assert(!p.cut&&p.dx==0&&p.dy==0);
+}

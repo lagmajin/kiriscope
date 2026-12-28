@@ -634,19 +634,20 @@ unittest {
 }
 
 /// Match local color differences, removing a constant additive reflection.
-/// Input is the even/even lattice of an 8x8 block.
-RefractedBlock contrastOffset(const(KeyRGB)[] obs,const(KeyRGB)[] plate,int width,int x,int y,int radius){
-    enforce(width>0&&obs.length==plate.length&&obs.length<=int.max&&obs.length%width==0&&
-        radius>=0&&radius<=64&&x>=radius&&y>=radius&&long(x)+8+radius<=width&&
-        long(y)+8+radius<=obs.length/width,"Invalid contrast block");
+/// Samples the even/even lattice in an 8, 12 or 16 pixel square.
+RefractedBlock contrastOffset(const(KeyRGB)[] obs,const(KeyRGB)[] plate,int width,int x,int y,int radius,int size=8){
+    enforce((size==8||size==12||size==16)&&width>0&&obs.length==plate.length&&obs.length<=int.max&&obs.length%width==0&&
+        radius>=0&&radius<=64&&x>=radius&&y>=radius&&long(x)+size+radius<=width&&
+        long(y)+size+radius<=obs.length/width,"Invalid contrast block");
     RefractedBlock result;
     double best=double.max;
     foreach(dy;-radius..radius+1)foreach(dx;-radius..radius+1){
         double cost=0;
-        foreach(j;0..16){
-            int i=(y+2*(j/4))*width+x+2*(j%4);
-            int h=i+(j%4<3?2:2*width);
-            if(j==15)continue;
+        int side=size/2;
+        foreach(j;0..side*side-1){
+            int i=(y+2*(j/side))*width+x+2*(j%side);
+            int h=i+(j%side<side-1?2:2*width);
+
             double err=0;
             foreach(c;0..3){
                 double delta=obs[h][c]-obs[i][c]-.6*(plate[h+dy*width+dx][c]-plate[i+dy*width+dx][c]);
@@ -730,4 +731,43 @@ unittest {
     ubyte[] m=[3,0,0,0,3,0,0,0,0,0,0,3];
     assert(distinctMasks(m,2,2).length==2);
     assert(!distinctMasks(m,2,2,.8f).length);
+}
+
+
+/// Return the most frequent offset across three scales; fall back to the finest.
+RefractedBlock scaleConsensus(RefractedBlock[3] offsets){
+    if(offsets[1].dx==offsets[2].dx&&offsets[1].dy==offsets[2].dy)return offsets[1];
+    return offsets[0];
+}
+unittest {
+    auto a=RefractedBlock(1,2),b=RefractedBlock(3,4);
+    assert(scaleConsensus([a,b,b])==b&&scaleConsensus([a,a,b])==a);
+}
+
+/// Score a detector box by agreement with a motion-warped mask.
+float boxSupport(const(ubyte)[] mask,int width,int x0,int y0,int x1,int y1,float score){
+    enforce(width>0&&mask.length%width==0&&mask.length<int.max&&score>=0&&score<=1&&
+        x0>=0&&y0>=0&&x1<=width&&y1<=mask.length/width&&x0<x1&&y0<y1,"Invalid detector box");
+    int area,hit;
+    foreach(i,v;mask)if(v){
+        ++area;
+        hit+=i%width>=x0&&i%width<x1&&i/width>=y0&&i/width<y1;
+    }
+    if(!area)return score;
+    return .25f*score+.75f*hit/((x1-x0)*(y1-y0)+area-hit);
+}
+unittest {
+    ubyte[] m=[1,1,0,0];
+    assert(boxSupport(m,4,0,0,2,1,.6f)>boxSupport(m,4,2,0,4,1,.9f));
+}
+
+
+/// Require overlap across scales or a longer curved contour around a supported center.
+bool multiscaleEdge(int scaleVotes,int contourVotes){
+    enforce(scaleVotes>=0&&scaleVotes<=3&&contourVotes>=0,"Invalid evidence count");
+    return scaleVotes>0&&contourVotes>=2&&(scaleVotes>=2||contourVotes>=3);
+}
+unittest {
+    assert(multiscaleEdge(1,3)&&multiscaleEdge(2,2));
+    assert(!multiscaleEdge(1,2)&&!multiscaleEdge(3,1)&&!multiscaleEdge(0,4));
 }
