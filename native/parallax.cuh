@@ -1,11 +1,15 @@
 #pragma once
 // One block per query. Minimize packed (cost, raster index) to preserve CPU ties.
-__global__ void matchPatch(const unsigned char* a,const unsigned char* b,int w,int h,int4* rows,int perPair=0,bool warpMin=false){
+__global__ void matchPatch(const unsigned char* a,const unsigned char* b,int w,int h,int4* rows,int perPair=0,bool warpMin=false,short4* smallRows=nullptr){
     if(perPair){
         size_t offset=size_t(blockIdx.x/perPair)*w*h;
         a+=offset;b+=offset;
     }
-    int4 p=rows[blockIdx.x];
+    int4 p;
+    if(smallRows){
+        short4 r=smallRows[blockIdx.x];
+        p=make_int4(r.x,r.y,r.z,r.w);
+    }else p=rows[blockIdx.x];
     if(p.x<3||p.y<3||p.x>=w-3||p.y>=h-3||p.z<7||p.w<7||p.z>=w-7||p.w>=h-7)return;
     __shared__ int best;
     int t=threadIdx.x;
@@ -26,7 +30,9 @@ __global__ void matchPatch(const unsigned char* a,const unsigned char* b,int w,i
     __syncthreads();
     if(!t){
         int k=best%128;
-        rows[blockIdx.x]=make_int4(p.x,p.y,p.z+k%9-4,p.w+k/9-4);
+        p.z+=k%9-4;p.w+=k/9-4;
+        if(smallRows)smallRows[blockIdx.x]=make_short4(p.x,p.y,p.z,p.w);
+        else rows[blockIdx.x]=p;
     }
 }
 struct MatchPool {
@@ -76,25 +82,35 @@ EXPORT int kiriResident(const unsigned char* frames,int w,int h,int length,int4*
     }catch(...){return 1;}
 }
 
+#include <vector>
 struct PatchRing {
+    std::vector<short4> packed;
     MatchPool storage;
     unsigned char* pinned=nullptr;
     ~PatchRing(){if(pinned)cudaFreeHost(pinned);}
     int width=0,height=0,count=0;
     bool next=false;
 };
-static int streamImpl(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count,bool fast){
+static int streamImpl(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count,bool fast,bool compact=false){
     if(!state)return -1;
     if(!pixels){delete *state;*state=nullptr;return 0;}
     if(!rows||count<=0||w<15||h<15||w>0x7fffffff/h)return -1;
     try{
         const size_t n=size_t(w)*h,s=size_t(count)*sizeof(int4);
         bool first=!*state;
+        if(compact){
+            if(w>32767||h>32767)return -1;
+            for(int i=0;i<count&&!first;i++){
+                auto r=rows[i];
+                if(short(r.x)!=r.x||short(r.y)!=r.y||short(r.z)!=r.z||short(r.w)!=r.w)return -1;
+            }
+        }
         if(first)*state=new PatchRing();
         auto& ring=**state;
         if(first){
             ring.width=w;ring.height=h;ring.count=count;
             ring.storage.reserve(2*n+s);
+            if(compact)ring.packed.resize(count);
             if(fast)check(cudaMallocHost(&ring.pinned,n+s));
         }
         if(ring.width!=w||ring.height!=h||ring.count!=count)return -1;
@@ -110,6 +126,20 @@ static int streamImpl(PatchRing** state,const unsigned char* pixels,int w,int h,
         }else check(cudaMemcpy(cur,pixels,n,cudaMemcpyHostToDevice));
         ring.next=!ring.next;
         if(first){if(fast)check(cudaStreamSynchronize(nullptr));return 0;}
+        if(compact){
+            if(ring.packed.size()!=size_t(count))return -1;
+            auto buf=ring.packed.data();
+            for(int i=0;i<count;i++){
+                auto r=rows[i];
+                buf[i]=make_short4(r.x,r.y,r.z,r.w);
+            }
+            check(cudaMemcpy(q,buf,s/2,cudaMemcpyHostToDevice));
+            matchPatch<<<count,81>>>(prev,cur,w,h,nullptr,0,true,reinterpret_cast<short4*>(q));
+            check(cudaGetLastError());
+            check(cudaMemcpy(buf,q,s/2,cudaMemcpyDeviceToHost));
+            for(int i=0;i<count;i++){rows[i].z=buf[i].z;rows[i].w=buf[i].w;}
+            return 1;
+        }
         if(fast)check(cudaMemcpyAsync(q,ring.pinned+n,s,cudaMemcpyHostToDevice));
         else check(cudaMemcpy(q,rows,s,cudaMemcpyHostToDevice));
         matchPatch<<<count,81>>>(prev,cur,w,h,q,0,fast);
@@ -128,4 +158,8 @@ EXPORT int kiriPatchStream(PatchRing** state,const unsigned char* pixels,int w,i
 }
 EXPORT int kiriWarpStream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
     return streamImpl(state,pixels,w,h,rows,count,true);
+}
+
+EXPORT int kiriShortStream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+    return streamImpl(state,pixels,w,h,rows,count,false,true);
 }

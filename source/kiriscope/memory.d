@@ -867,14 +867,15 @@ struct PersonGallery {
     float left=0,right=0;
     int edgeTimeout=4;
     bool directional=false;
+    float exitMargin=.25f;
     int recoveredMisses;
     int[] exitsThisFrame,lossesThisFrame;
-    static bool movingOut(float x,float vx,float height,float left,float right,int missing){
+    static bool movingOut(float x,float vx,float height,float left,float right,int missing,float margin=.25f){
         if(!(right>left&&height>0&&missing>0))return false;
         bool toRight=x>(left+right)*.5f;
         float speed=toRight?vx:-vx;
         float distance=toRight?right-x:x-left;
-        return speed>.005f*height&&distance<height*.25f&&distance<=speed*missing+.06f*height;
+        return speed>.005f*height&&distance<height*margin&&distance<=speed*missing+.06f*height;
     }
     int[] update(const(PersonObservation)[] detections){
         import std.math : hypot;
@@ -907,7 +908,7 @@ struct PersonGallery {
         size_t keep;
         foreach(tr;tracks){
             bool boundary=right>left&&min(tr.last.x-left,right-tr.last.x)<.25f*tr.last.height;
-            if(directional)boundary=movingOut(tr.last.x,tr.vx,tr.last.height,left,right,tr.missed);
+            if(directional)boundary=movingOut(tr.last.x,tr.vx,tr.last.height,left,right,tr.missed,exitMargin);
             if(boundary&&tr.missed>edgeTimeout){++exits;exitsThisFrame~=tr.id;}
             else if(tr.missed>timeout){++lost;lossesThisFrame~=tr.id;}
             else tracks[keep++]=tr;
@@ -939,4 +940,67 @@ unittest{
     assert(PersonGallery.movingOut(99,2,20,0,100,5));
     assert(!PersonGallery.movingOut(99,-2,20,0,100,5));
     assert(!PersonGallery.movingOut(2,0,20,0,100,5));
+}
+
+
+/// One physical edge per bank. x increases toward the image interior.
+struct ReturnBank {
+    private struct Record {int id,frame;PersonObservation obs;}
+    private Record[] records;
+    int horizon=75;
+    private void expire(int frame){
+        size_t keep;
+        foreach(r;records)if(frame-r.frame<=horizon)records[keep++]=r;
+        records.length=keep;
+    }
+    void leave(int id,int frame,PersonObservation p){
+        expire(frame);
+        p.embedding=p.embedding.dup;
+        records~=Record(id,frame,p);
+    }
+    int enter(int frame,PersonObservation first,PersonObservation now){
+        import std.math : abs;
+        expire(frame);
+        if(first.x>.4f*first.height||now.x<=first.x+.06f*first.height)return 0;
+        double best=.8;
+        size_t index=records.length;
+        foreach(i,r;records){
+            if(frame<=r.frame||abs(now.y-r.obs.y)>.65f*r.obs.height||
+               abs(now.height-r.obs.height)>.35f*r.obs.height)continue;
+            auto score=descriptorCosine(now.embedding,r.obs.embedding);
+            if(score>best){best=score;index=i;}
+        }
+        if(index==records.length)return 0;
+        int id=records[index].id;
+        records[index]=records[$-1];
+        records.length--;
+        return id;
+    }
+}
+unittest{
+    ReturnBank b;
+    auto a=PersonObservation(4,40,50,.9f,[1f,0f]);
+    auto c=PersonObservation(12,42,52,.9f,[1f,0f]);
+    b.leave(3,10,a);
+    assert(!b.enter(12,a,a));
+    assert(b.enter(30,a,c)==3);
+    assert(!b.enter(31,a,c));
+    b.leave(4,32,a);
+    assert(!b.enter(120,a,c));
+}
+
+
+/// Fraction of chromatic pixels in a 4x4x4 RGB histogram.
+float shirtColorShare(const(float)[] hist){
+    enforce(hist.length==64);
+    float total=0,distinct=0;
+    foreach(i,n;hist){
+        total+=n;
+        if(i/16!=i/4%4||i/4%4!=i%4)distinct+=n;
+    }
+    return total>0?distinct/total:0;
+}
+unittest{
+    float[64] bins;bins[]=0;bins[0]=3;bins[48]=1;
+    assert(shirtColorShare(bins)==.25f);
 }

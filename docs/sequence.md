@@ -271,3 +271,11 @@ PatchStream.push(gray, rows, true) は Vulkan と DirectX 12 の転送、探索�
 supportedGlass の radius は強い細部から弱い候補へ広げる最大歩数。背景にも強い細部が続くと誤検出が残る。実験では12を指定した。
 
 strandBand(older, previous, current) には直近3枚の未補正αを古い順に渡す。先頭2枚とカット直後は補正しない。0.6以上0.8未満でコントラストを微調整し、両端の0.005以内では反転や静止後の小さな変化を弱める。3素材で選んだ試験値で、光学的な制約ではない。
+
+## 座標の転送量と再入場候補
+
+CudaPatchStream.kernel に kiriShortStream を指定すると、呼び出し側の int[4] は維持し、転送時だけ符号付き16ビットに変換する。幅と高さは32767以下、照会座標は全成分がshortの範囲内に限る。同じストリームで入口を変更しない。往復32から16バイト/点に減るがホスト変換が増えるため明示選択とする。
+
+contourGlass(rgb, width, scene, radius) は supportedGlass の候補のうち暗い画素が近くに3個以上あるものを残す。半径は0〜32画素。明るいガラスまで消えるため、背景の誤検出を優先して減らす試験用。
+
+PersonGallery.directional を有効にしたとき exitMargin は身長に対する端からの距離の上限。既定0.25。ReturnBank は画面端ごとに作り、端から内側を正の x とする。退出時に leave(id, frame, observation)、新規検出が内側へ進んだら enter(frame, first, now) を呼ぶ。戻り値0は該当なし。採用した候補は一度で消費し、既定75枚で期限切れ。カットではReturnBankを作り直す。特徴量の次元はそろえる。shirtColorShare はRGB各4段階のヒストグラムで同一階調の3成分を除いた割合。無彩色の衣服や似た服の場合は再照合に限界がある。

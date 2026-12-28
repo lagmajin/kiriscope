@@ -1212,3 +1212,30 @@ float strandBand(float older,float previous,float current){
         return causalStrand(older,previous,current);
     return current;
 }
+
+/// Require a nearby dark contour to reject bright background texture.
+ubyte[] contourGlass(const(ubyte)[] rgb,int w,double scene,int radius){
+    auto result=supportedGlass(rgb,w,scene,12);
+    enforce(radius>=0&&radius<=32);
+    int h=cast(int)result.length/w;
+    auto sums=new int[(w+1)*(h+1)];
+    foreach(y;0..h){
+        int row=0;
+        foreach(x;0..w){
+            int i=3*(y*w+x);
+            row+=int(rgb[i]+2*rgb[i+1]+rgb[i+2]<400);
+            sums[(y+1)*(w+1)+x+1]=row+sums[y*(w+1)+x+1];
+        }
+    }
+    foreach(y;0..h)foreach(x;0..w)if(result[y*w+x]){
+        int a=max(0,x-radius),b=min(w,x+radius+1);
+        int t=max(0,y-radius)*(w+1),v=min(h,y+radius+1)*(w+1);
+        if(sums[v+b]-sums[v+a]-sums[t+b]+sums[t+a]<3)result[y*w+x]=0;
+    }
+    return result;
+}
+unittest{
+    auto image=new ubyte[12*12*3];
+    foreach(i,ref v;image)v=i%2?255:130;
+    assert(contourGlass(image,12,.1,5)[66]==0);
+}
