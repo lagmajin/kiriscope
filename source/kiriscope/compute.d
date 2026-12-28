@@ -15,7 +15,7 @@ version (Windows) {
 }
 
 
-private enum Op : uint { create, destroy, allocate, free, upload, dispatch, download, parallax, sequenceMatch, streamMatch, writeSlot }
+private enum Op : uint { create, destroy, allocate, free, upload, dispatch, download, parallax, sequenceMatch, streamMatch, writeSlot, fusedPatch }
 private struct Request {
     Op op;
     uint w, h, sobel, level;
@@ -260,18 +260,23 @@ final class Context {
             frames=acquire(2*words,1);output=acquire(2*words,1);
             host=new uint[words];
         }
-        bool push(const(ubyte)[] gray,int[4][] rows){
+        bool push(const(ubyte)[] gray,int[4][] rows,bool fused=false){
             import core.stdc.string : memcpy;
             enforce(!closed&&epoch==generation&&gray.length==width*height&&rows.length==points);
             host[0]=width|cast(uint)((index/2)%2)<<16;
             host[1]=height;
             memcpy(host.ptr+2,gray.ptr,gray.length);
             memcpy(host.ptr+2+plane,rows.ptr,rows.length*16);
-            call(Request(Op.writeSlot,words,1,0,cast(uint)(index%2)*words,null,frames,host.ptr));
-            counters.uploads++;
-            if(!index++){return false;}
-            call(Request(Op.streamMatch,words*2,1,4,points,frames,output));
-            call(Request(Op.download,points*2,1,0,0,output,null,host.ptr));
+            if(fused&&index){
+                call(Request(Op.fusedPatch,words,1,cast(uint)(index%2),points,frames,output,host.ptr));
+                index++;counters.uploads++;
+            }else{
+                call(Request(Op.writeSlot,words,1,0,cast(uint)(index%2)*words,null,frames,host.ptr));
+                counters.uploads++;
+                if(!index++){return false;}
+                call(Request(Op.streamMatch,words*2,1,4,points,frames,output));
+                call(Request(Op.download,points*2,1,0,0,output,null,host.ptr));
+            }
             foreach(i,ref row;rows){row[2]=cast(int)host[2*i];row[3]=cast(int)host[2*i+1];}
             counters.dispatches++;counters.downloads++;
             return true;

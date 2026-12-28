@@ -41,6 +41,9 @@ template <class Device> int invoke(void **state, Request *r) noexcept {
       d->upload(*b, *r);
       break;
 #ifdef KIRI_PATCH_SEARCH
+    case 11:
+      d->streamPatch(*a,*b,*r);
+      break;
     case 10:
       d->upload(*b,*r);
       break;

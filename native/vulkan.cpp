@@ -205,10 +205,34 @@ struct Device {
     }
     end();
   }
+  void streamPatch(Buffer &src, Buffer &dst, Request &r) {
+    auto size=r.bytes(), result=size_t(r.level)*8;
+    auto ptr=d->mapMemory(*staging->memory,0,size);
+    memcpy(ptr,r.host,size);
+    d->unmapMemory(*staging->memory);
+    begin();
+    cmd.copyBuffer(*staging->buffer,*src.buffer,vk::BufferCopy(0,size*r.sobel,size));
+    auto sync=[&](){
+      vk::MemoryBarrier b(vk::AccessFlagBits::eMemoryWrite|vk::AccessFlagBits::eMemoryRead,
+                          vk::AccessFlagBits::eMemoryRead|vk::AccessFlagBits::eMemoryWrite);
+      cmd.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands,
+                          vk::PipelineStageFlagBits::eAllCommands,{},b,{},{});
+    };
+    sync();
+    r.w*=2;r.sobel=4;
+    dispatch(src,dst,r);
+    sync();
+    cmd.copyBuffer(*dst.buffer,*staging->buffer,vk::BufferCopy(0,0,result));
+    end();
+    ptr=d->mapMemory(*staging->memory,0,result);
+    memcpy(r.host,ptr,result);
+    d->unmapMemory(*staging->memory);
+  }
+
   void dispatch(Buffer &src, Buffer &dst, Request &r) {
     auto bytes = r.bytes();
     uint w = r.w, h = r.h, sobel = r.sobel, level = r.level;
-    begin();
+    if(r.op!=11)begin();
     vk::DescriptorBufferInfo a(*src.buffer, 0, bytes), b(*dst.buffer, 0, bytes);
     d->updateDescriptorSets({{set, 0, 0, 1, storage, nullptr, &a},
                              {set, 1, 0, 1, storage, nullptr, &b}},
@@ -220,7 +244,7 @@ struct Device {
     cmd.pushConstants(*layout, compute, 0, sizeof(params), params);
     cmd.dispatch(sobel >= 2 ? level : (w + 15) / 16, (h + 15) / 16, 1);
 
-    end();
+    if(r.op!=11)end();
   }
 };
 EXPORT int kiriscope_v2_vulkan(void **state, Request *r) {

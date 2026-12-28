@@ -42,7 +42,11 @@ void main(string[] args) {
             sample=queries.dup;
             assert(stream.push(prev,sample)&&sample==reversed);
             stream.restart();
-            assert(!stream.push(cur,sample));
+            assert(!stream.push(cur,sample,true));
+            sample=queries.dup;
+            assert(stream.push(prev,sample,true)&&sample==reversed);
+            sample=queries.dup;
+            assert(stream.push(cur,sample,true)&&sample==expected);
             ctx.reset();
             assertThrown(stream.push(cur,sample));
             ctx.parallax(prev,cur,width,queries);

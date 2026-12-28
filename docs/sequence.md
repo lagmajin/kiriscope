@@ -263,3 +263,11 @@ For a stationary shot, steadyRim smooths the fitted upper rim when both scores a
 * keying.glassCandidate and glassDetail are experimental CLIP margin gates. The latter uses local second differences and a summed area table without a clean plate. Fine texture can trigger false positives. Thresholds are model and scene dependent.
 * Set PersonGallery.directional to require outward motion and predicted proximity to a lateral boundary before early expiry. exitsThisFrame and lossesThisFrame distinguish hypotheses. A long internal loss is not a verified departure.
 * constrainedStrand restricts the learned choice to options with no worse training edge cost. strandMedianStep applies a separate symmetric correction to isolated small peaks and dips. It requires the next frame. Do not span a scene cut.
+
+## 逐次視差と境界の補正
+
+PatchStream.push(gray, rows, true) は Vulkan と DirectX 12 の転送、探索、読み戻しを一度に送信する。最初は false を返す。カットで restart し、次の入力に同じ照会点を使う場合は結果欄を含めて初期化する。新しい DLL が必要。CUDA の kiriWarpStream は別の実験用入口で、固定ページの確保とコピーの負担がある。既定経路は維持する。
+
+supportedGlass の radius は強い細部から弱い候補へ広げる最大歩数。背景にも強い細部が続くと誤検出が残る。実験では12を指定した。
+
+strandBand(older, previous, current) には直近3枚の未補正αを古い順に渡す。先頭2枚とカット直後は補正しない。0.6以上0.8未満でコントラストを微調整し、両端の0.005以内では反転や静止後の小さな変化を弱める。3素材で選んだ試験値で、光学的な制約ではない。

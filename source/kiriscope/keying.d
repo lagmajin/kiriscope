@@ -1171,3 +1171,44 @@ float strandMedianStep(float previous,float current,float next){
 unittest{
     assert(strandMedianStep(.4f,.45f,.4f)<.45f);
 }
+/// Grow weak detail only from patches containing a dense core of sharp edges.
+ubyte[] supportedGlass(const(ubyte)[] rgb,int width,double scene,int radius=6){
+    enforce(radius>=0&&radius<=32);
+    auto weak=glassDetail(rgb,width,scene,5);
+    auto strong=glassDetail(rgb,width,scene,22);
+    int h=cast(int)weak.length/width;
+    foreach(step;0..radius){
+        auto next=strong.dup;
+        foreach(y;1..h-1)foreach(x;1..width-1){
+            int i=y*width+x;
+            if(weak[i])next[i]|=strong[i-1]|strong[i+1]|strong[i-width]|strong[i+width];
+        }
+        strong=next;
+    }
+    return strong;
+}
+unittest{
+    ubyte[300] image;
+    assert(supportedGlass(image,10,.2)[55]==0);
+}
+
+/// Non-recursive three-sample filter. Pass raw estimates in chronological order.
+float causalStrand(float older,float previous,float current,float limit=.025f,float weight=.25f){
+    import std.math : abs;
+    if(current>.04f&&current<.96f)return current+.03f*current*(1-current)*(current-.5f);
+    if(abs(previous-older)>.02f||abs(current-previous)>limit)return current;
+    if((current-previous)*(previous-older)>=0 && older!=previous)return current;
+    return current+weight*(previous-current);
+}
+unittest{
+    assert(causalStrand(.4f,.4f,1f)==1f);
+    assert(causalStrand(.01f,.01f,.02f)<.02f);
+    assert(strandBand(.1f,.2f,.3f)==.3f);
+    assert(strandBand(.7f,.7f,.7f)>.7f);
+}
+
+float strandBand(float older,float previous,float current){
+    if(current<.005f||current>.995f||(current>=.6f&&current<.8f))
+        return causalStrand(older,previous,current);
+    return current;
+}

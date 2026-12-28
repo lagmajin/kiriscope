@@ -194,8 +194,34 @@ struct Device {
     }
     end();
   }
-  void dispatch(Storage &src, Storage &dst, Request &r) {
+  void streamPatch(Storage &src, Storage &dst, Request &r) {
+    auto size=r.bytes(), result=size_t(r.level)*8;
+    void* ptr;
+    D3D12_RANGE empty{};
+    check(staging->Map(0,&empty,&ptr));
+    memcpy(ptr,r.host,size);
+    staging->Unmap(0,nullptr);
     begin();
+    cmd->CopyBufferRegion(src.Get(),size*r.sobel,staging.Get(),0,size);
+    auto transition=[&](Storage &buffer,D3D12_RESOURCE_STATES from,D3D12_RESOURCE_STATES to){
+      D3D12_RESOURCE_BARRIER barrier{};
+      barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+      barrier.Transition={buffer.Get(),0,from,to};
+      cmd->ResourceBarrier(1,&barrier);
+    };
+    transition(src,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    r.w*=2;r.sobel=4;
+    dispatch(src,dst,r);
+    transition(dst,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_SOURCE);
+    cmd->CopyBufferRegion(readback.Get(),0,dst.Get(),0,result);
+    end();
+    D3D12_RANGE range{0,result};
+    check(readback->Map(0,&range,&ptr));
+    memcpy(r.host,ptr,result);
+    readback->Unmap(0,&empty);
+  }
+  void dispatch(Storage &src, Storage &dst, Request &r) {
+    if(r.op!=11)begin();
     auto w = r.w, h = r.h, sobel = r.sobel, level = r.level;
     cmd->SetComputeRootSignature(root.Get());
     cmd->SetComputeRootShaderResourceView(0, src->GetGPUVirtualAddress());
@@ -204,7 +230,7 @@ struct Device {
     cmd->SetComputeRoot32BitConstants(2, 4, constants, 0);
     cmd->Dispatch(sobel >= 2 ? level : (w + 15) / 16, (h + 15) / 16, 1);
 
-    end();
+    if(r.op!=11)end();
   }
 };
 EXPORT int kiriscope_v2_dx12(void **state, Request *r) {

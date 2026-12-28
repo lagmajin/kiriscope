@@ -1,6 +1,6 @@
 #pragma once
 // One block per query. Minimize packed (cost, raster index) to preserve CPU ties.
-__global__ void matchPatch(const unsigned char* a,const unsigned char* b,int w,int h,int4* rows,int perPair=0){
+__global__ void matchPatch(const unsigned char* a,const unsigned char* b,int w,int h,int4* rows,int perPair=0,bool warpMin=false){
     if(perPair){
         size_t offset=size_t(blockIdx.x/perPair)*w*h;
         a+=offset;b+=offset;
@@ -15,7 +15,14 @@ __global__ void matchPatch(const unsigned char* a,const unsigned char* b,int w,i
     int e=12*(abs(i)+abs(j));
     for(int y=-3;y<=3;++y)for(int x=-3;x<=3;++x)if(x||y)
         e+=min(40,abs(int(b[(p.y+y)*w+p.x+x])-a[(p.w+j+y)*w+p.z+i+x]));
-    atomicMin(&best,e*128+t);
+    int packed=e*128+t;
+#if __CUDA_ARCH__ >= 800
+    if(warpMin){
+        int v=__reduce_min_sync(__activemask(),packed);
+        if(!(t%32))atomicMin(&best,v);
+    }else
+#endif
+    atomicMin(&best,packed);
     __syncthreads();
     if(!t){
         int k=best%128;
@@ -71,10 +78,12 @@ EXPORT int kiriResident(const unsigned char* frames,int w,int h,int length,int4*
 
 struct PatchRing {
     MatchPool storage;
+    unsigned char* pinned=nullptr;
+    ~PatchRing(){if(pinned)cudaFreeHost(pinned);}
     int width=0,height=0,count=0;
     bool next=false;
 };
-EXPORT int kiriPatchStream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+static int streamImpl(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count,bool fast){
     if(!state)return -1;
     if(!pixels){delete *state;*state=nullptr;return 0;}
     if(!rows||count<=0||w<15||h<15||w>0x7fffffff/h)return -1;
@@ -86,19 +95,37 @@ EXPORT int kiriPatchStream(PatchRing** state,const unsigned char* pixels,int w,i
         if(first){
             ring.width=w;ring.height=h;ring.count=count;
             ring.storage.reserve(2*n+s);
+            if(fast)check(cudaMallocHost(&ring.pinned,n+s));
         }
         if(ring.width!=w||ring.height!=h||ring.count!=count)return -1;
         auto q=static_cast<int4*>(ring.storage.ptr);
         auto a=reinterpret_cast<unsigned char*>(q+count);
         auto cur=ring.next?a+n:a;
         auto prev=ring.next?a:a+n;
-        check(cudaMemcpy(cur,pixels,n,cudaMemcpyHostToDevice));
+        if(fast){
+            if(!ring.pinned)return -1;
+            memcpy(ring.pinned,pixels,n);
+            memcpy(ring.pinned+n,rows,s);
+            check(cudaMemcpyAsync(cur,ring.pinned,n,cudaMemcpyHostToDevice));
+        }else check(cudaMemcpy(cur,pixels,n,cudaMemcpyHostToDevice));
         ring.next=!ring.next;
-        if(first)return 0;
-        check(cudaMemcpy(q,rows,s,cudaMemcpyHostToDevice));
-        matchPatch<<<count,81>>>(prev,cur,w,h,q);
+        if(first){if(fast)check(cudaStreamSynchronize(nullptr));return 0;}
+        if(fast)check(cudaMemcpyAsync(q,ring.pinned+n,s,cudaMemcpyHostToDevice));
+        else check(cudaMemcpy(q,rows,s,cudaMemcpyHostToDevice));
+        matchPatch<<<count,81>>>(prev,cur,w,h,q,0,fast);
         check(cudaGetLastError());
-        check(cudaMemcpy(rows,q,s,cudaMemcpyDeviceToHost));
+        if(fast){
+            check(cudaMemcpyAsync(ring.pinned,q,s,cudaMemcpyDeviceToHost));
+            check(cudaStreamSynchronize(nullptr));
+            memcpy(rows,ring.pinned,s);
+        }else check(cudaMemcpy(rows,q,s,cudaMemcpyDeviceToHost));
         return 1;
     }catch(...){delete *state;*state=nullptr;return -1;}
+}
+
+EXPORT int kiriPatchStream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+    return streamImpl(state,pixels,w,h,rows,count,false);
+}
+EXPORT int kiriWarpStream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+    return streamImpl(state,pixels,w,h,rows,count,true);
 }
