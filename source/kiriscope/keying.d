@@ -378,3 +378,16 @@ unittest {
     assert(restoreAlpha(.4f,[0,1,0],b,f)==.4f);
     assert(restoreAlpha(.4f,b,b,b)==.4f);
 }
+
+/// Initial opacity from distances to known background and foreground in a trimap.
+float trimapPrior(float backgroundDistance,float foregroundDistance){
+    import std.math : isFinite;
+    enforce(backgroundDistance>=0&&foregroundDistance>=0&&isFinite(backgroundDistance+foregroundDistance),
+        "Invalid seed distances");
+    float sum=backgroundDistance+foregroundDistance;
+    return sum>0?backgroundDistance/sum:.5f;
+}
+unittest {
+    assert(trimapPrior(0,1)==0&&trimapPrior(1,0)==1);
+    assert(trimapPrior(0,0)==.5f);
+}

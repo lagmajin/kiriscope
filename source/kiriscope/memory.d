@@ -176,7 +176,8 @@ unittest {
 
 /// Return a local correction only if the original patch clearly favors it.
 int[2] anchorCorrection(const(ubyte)[] gray,int width,int height,int x,int y,
-                        const(float)[] anchor,double threshold=.8){
+                        const(float)[] anchor,double threshold=.8,int radius=2){
+    enforce(radius>=1&&radius<=32,"Invalid search radius");
     enforce(threshold>=0&&threshold<=1,"Invalid anchor threshold");
     int[2] shift;
     if(!anchor.length)return shift;
@@ -185,8 +186,8 @@ int[2] anchorCorrection(const(ubyte)[] gray,int width,int height,int x,int y,
         return f.length?descriptorCosine(anchor,f):-1.;
     }
     double best=max(threshold,score(x,y)+.08);
-    foreach(dy;-2..3)foreach(dx;-2..3){
-        double s=score(x+dx,y+dy)-.015*(dx*dx+dy*dy);
+    foreach(dy;-radius..radius+1)foreach(dx;-radius..radius+1){
+        double s=score(x+dx,y+dy)-(.06/(radius*radius))*(dx*dx+dy*dy);
         if(s>best){best=s;shift=[dx,dy];}
     }
     return shift;
@@ -197,4 +198,51 @@ unittest {
     auto a=patchFeature(g,15,15,7,7);
     assert(anchorCorrection(g,15,15,6,7,a)==[1,0]);
     assert(anchorCorrection(g,15,15,7,7,a)==[0,0]);
+}
+
+
+/// Dense token retrieval, reporting the best match and best non-adjacent competitor.
+struct TokenMatch {int index;double score,margin;}
+TokenMatch locateToken(const(float)[] query,const(float)[] grid,int side){
+    enforce(query.length&&side>0&&grid.length/query.length==long(side)*side&&
+        grid.length%query.length==0&&grid.length<=int.max,"Invalid search grid");
+    double best=-2,other=-1;
+    int pos;
+    auto scores=new double[side*side];
+    foreach(i;0..side*side){
+        double s=descriptorCosine(query,grid[i*query.length..(i+1)*query.length]);
+        scores[i]=s;
+        if(s>best){best=s;pos=i;}
+    }
+    import std.math : abs;
+    foreach(i;0..side*side)if(abs(pos%side-i%side)>1||abs(pos/side-i/side)>1)
+        other=max(other,scores[i]);
+    return TokenMatch(pos,best,best-other);
+}
+unittest {
+    auto m=locateToken([1f,0],[0f,1,0,1,1,0,0,1],2);
+    assert(m.index==2&&m.score==1);
+}
+
+/// Return the indices of the strongest token matches in descending order.
+int[] tokenCandidates(const(float)[] query,const(float)[] grid,int count){
+    import std.algorithm : sort;
+    enforce(query.length&&grid.length%query.length==0&&grid.length<=int.max&&
+        count>0&&count<=grid.length/query.length,"Invalid candidates");
+    auto scores=new double[grid.length/query.length];
+    auto order=new int[scores.length];
+    foreach(i,ref s;scores){
+        s=descriptorCosine(query,grid[i*query.length..(i+1)*query.length]);
+        order[i]=cast(int)i;
+    }
+    order.sort!((a,b)=>scores[a]==scores[b]?a<b:scores[a]>scores[b]);
+    return order[0..count];
+}
+
+bool acceptKeyframe(float visibility,float distance,float tolerance=0){
+    return visibility>.5f&&distance>=tolerance;
+}
+unittest {
+    assert(tokenCandidates([1f,0],[0f,1,1,0,-1,0],2)==[1,0]);
+    assert(!acceptKeyframe(.5f,7)&&acceptKeyframe(.7f,5,4));
 }

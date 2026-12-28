@@ -726,3 +726,14 @@ unittest {
     assert(returnCutoff([.9,.6,.7],[true,false,false])==.9);
     assert(returnCutoff([.8],[false])>1);
 }
+
+/// Stabilize only motion-compensated edges with small depth residuals.
+float motionDepth(float current,float history,float filtered,float speed,float fb,float luma){
+    import std.math : abs;
+    if(speed<1||fb>.75f||luma>8||abs(current-history)>.025f)return filtered;
+    return filtered+.45f*(history-filtered);
+}
+unittest {
+    assert(motionDepth(.5f,.52f,.51f,2,0,0)>.51f);
+    assert(motionDepth(.5f,.52f,.51f,2,1,0)==.51f);
+}
