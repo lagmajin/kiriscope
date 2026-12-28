@@ -1274,3 +1274,59 @@ unittest{
     assert(gapIdentity(a,a,a,120)==1&&gapIdentity(a,a,a,60)==0);
     assert(!gapIdentity(a,a,b,120));
 }
+
+/// Binary key masks. Interpolate signed Manhattan distance after translation
+/// alignment. Both endpoints must be available, so this is a lookahead filter.
+ubyte[] interpolateMask(const(ubyte)[] a,const(ubyte)[] b,int w,int h,double t){
+    import std.math : round;
+    enforce(w>0 && h>0 && w<=int.max/h && a.length==w*h && b.length==a.length && t>=0 && t<=1);
+    auto result=new ubyte[a.length];
+    if(t==0 || t==1){
+        foreach(i,p;t==0?a:b)result[i]=p?255:0;
+        return result;
+    }
+    struct Field {int[] d;double x=0,y=0;long count;}
+    Field build(const(ubyte)[] mask){
+        Field f;
+        f.d=new int[mask.length];
+        foreach(y;0..h)foreach(x;0..w){
+            int i=y*w+x;
+            bool fg=mask[i]!=0;
+            if(fg){f.count++;f.x+=x;f.y+=y;}
+            int v=fg?min(x+1,y+1,w-x,h-y):1024;
+            if(x)v=min(v,fg==(mask[i-1]!=0)?f.d[i-1]+1:1);
+            if(y)v=min(v,fg==(mask[i-w]!=0)?f.d[i-w]+1:1);
+            f.d[i]=v;
+        }
+        foreach_reverse(y;0..h)foreach_reverse(x;0..w){
+            int i=y*w+x;
+            bool fg=mask[i]!=0;
+            if(x+1<w)f.d[i]=min(f.d[i],fg==(mask[i+1]!=0)?f.d[i+1]+1:1);
+            if(y+1<h)f.d[i]=min(f.d[i],fg==(mask[i+w]!=0)?f.d[i+w]+1:1);
+        }
+        foreach(i,ref v;f.d)if(!mask[i])v= -v;
+        if(f.count){f.x/=f.count;f.y/=f.count;}
+        return f;
+    }
+    auto l=build(a),r=build(b);
+    if(!l.count || !r.count)return result;
+    int dx=cast(int)round((r.x-l.x)*t),dy=cast(int)round((r.y-l.y)*t);
+    int ex=dx-cast(int)round(r.x-l.x),ey=dy-cast(int)round(r.y-l.y);
+    int sample(ref Field f,int x,int y){
+        return x<0||y<0||x>=w||y>=h?-1:f.d[y*w+x];
+    }
+    foreach(y;0..h)foreach(x;0..w){
+        auto v=(1-t)*sample(l,x-dx,y-dy)+t*sample(r,x-ex,y-ey);
+        result[y*w+x]=v>0?255:0;
+    }
+    return result;
+}
+
+unittest {
+    import std.exception : assertThrown;
+    ubyte[] a=[0,1,0,0,0],b=[0,0,0,255,0];
+    assert(interpolateMask(a,b,5,1,0.5)==[0,0,255,0,0]);
+    assert(interpolateMask(a,b,5,1,1)==b);
+    assert(interpolateMask(a,new ubyte[5],5,1,0.5)==new ubyte[5]);
+    assertThrown(interpolateMask(a,b,4,1,0.5));
+}

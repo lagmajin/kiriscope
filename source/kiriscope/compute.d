@@ -1015,6 +1015,7 @@ final class ChangedRowsVideo {
     private bool straight, ready;
     private double sigma;
     private ubyte[] input, output, work;
+    private const(ubyte)[] previous;
     private uint transferred;
     uint rowsTransferred() const {return transferred;}
     this(Context ctx,uint w,uint h,uint channels,ColorCurve lut,double blurSigma=0,bool straightAlpha=false){
@@ -1023,20 +1024,29 @@ final class ChangedRowsVideo {
         pipe=ctx.video(w,h,channels);
         height=h;stride=w*channels;curve=lut;
         straight=straightAlpha;sigma=blurSigma;radius=cast(uint)ceil(3*sigma);
-        input=new ubyte[stride*h];output=new ubyte[input.length];work=new ubyte[input.length];
+        output=new ubyte[stride*h];work=new ubyte[output.length];
     }
     /// Borrowed result, valid until the next call.
     const(ubyte)[] process(const(ubyte)[] frame){
+        return updateRows(frame,false,1);
+    }
+    /// Retain immutable frame storage. Include both blur margins in the cutoff.
+    /// A full pass avoids the scratch-to-result copy for broad changes.
+    const(ubyte)[] processAuto(immutable(ubyte)[] frame,double fullFraction=0.75){
+        enforce(fullFraction>0 && fullFraction<=1);
+        return updateRows(frame,true,fullFraction);
+    }
+    private const(ubyte)[] updateRows(const(ubyte)[] frame,bool retain,double cutoff){
         import std.algorithm : min;
         import core.stdc.string : memcmp;
         pipe.checkFrame();
-        enforce(frame.length==input.length);
+        enforce(frame.length==output.length);
         uint lo=0,hi=height;
         transferred=0;
         if(ready){
             bool same(uint row){
                 auto k=row*stride;
-                return memcmp(input.ptr+k,frame.ptr+k,stride)==0;
+                return memcmp(previous.ptr+k,frame.ptr+k,stride)==0;
             }
             while(lo<hi && same(lo))lo++;
             if(lo==hi)return output;
@@ -1046,6 +1056,10 @@ final class ChangedRowsVideo {
         uint top=lo>radius?lo-radius:0,bottom=min(height,hi+radius);
         uint start=top>radius?top-radius:0,end=min(height,bottom+radius);
         ready=false;
+        if(retain && end-start>=height*cutoff){
+            top=start=0;
+            bottom=end=height;
+        }
         pipe.job.h=end-start;
         scope(exit)pipe.job.h=height;
         pipe.upload(frame[start*stride..end*stride]).curve(curve);
@@ -1055,7 +1069,13 @@ final class ChangedRowsVideo {
             pipe.download(work[0..(end-start)*stride]);
             output[top*stride..bottom*stride]=work[(top-start)*stride..(bottom-start)*stride];
         }
-        input[lo*stride..hi*stride]=frame[lo*stride..hi*stride];
+        if(retain)previous=frame;
+        else{
+            if(!input.length)input=new ubyte[output.length];
+            if(previous.ptr!=input.ptr)input[]=frame[];
+            else input[lo*stride..hi*stride]=frame[lo*stride..hi*stride];
+            previous=input;
+        }
         transferred=end-start;
         ready=true;
         return output;

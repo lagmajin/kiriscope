@@ -315,6 +315,49 @@ final class PlaneIdentities {
     /// Enable before the first update. Best for targets fixed to the scene.
     /// Uses a separate center-patch gate for camera motion proposals.
     bool bridgeGaps;
+    bool rescueMotion;
+    bool rejectLookalikes;
+
+    // Normalized descriptors can remain similar when an occluder changes the DC level.
+    private static bool changedCenter(ref Entry e,const Image im,const ref Quad q){
+        Point a,b;
+        foreach(i,p;e.initial){
+            a.x+=p.x/4;a.y+=p.y/4;b.x+=q[i].x/4;b.y+=q[i].y/4;
+        }
+        double delta=0;
+        foreach(y;-2..3)foreach(x;-2..3){
+            double u=pixel(e.templateImage,PlanePoint(cast(float)a.x+x,cast(float)a.y+y));
+            double v=pixel(im,PlanePoint(cast(float)b.x+x,cast(float)b.y+y));
+            if(u<0||v<0)return true;
+            delta+=v-u;
+        }
+        return abs(delta)>25*28;
+    }
+
+    private static bool rescue(ref Entry e,const Image im,out Quad q,out double quality){
+        Point center;
+        foreach(p;e.last.corners){center.x+=p.x/4;center.y+=p.y/4;}
+        Feature last,now;
+        if(!describe(e.anchor.previous,center,1,0,last))return false;
+        double best=-1,second=-1;
+        int dx,dy;
+        double[1089] scores;
+        foreach(y;-16..17)foreach(x;-16..17){
+            auto k=(y+16)*33+x+16;
+            scores[k]=-1;
+            if(!describe(im,Point(center.x+x,center.y+y),1,0,now))continue;
+            double s=0;
+            foreach(j;0..49)s+=last.values[j]*now.values[j];
+            scores[k]=s;
+            if(s>best){best=s;dx=x;dy=y;}
+        }
+        foreach(y;-16..17)foreach(x;-16..17)
+            if(abs(x-dx)+abs(y-dy)>4)second=max(second,scores[(y+16)*33+x+16]);
+        if(best<0.76 || best-second<0.05)return false;
+        q=shift(e.last.corners,dx,dy);
+        quality=best;
+        return centerMatch(e,im,q)>0.20;
+    }
     private Image motionFrame;
     private static double centerMatch(ref Entry e,const Image im,const ref Quad q){
         Point a,b;
@@ -678,6 +721,8 @@ final class PlaneIdentities {
                         if(!ok)local=e.last.corners;
                         ok=refine(e,im,local,quality);
                     }
+                    if(!ok && rescueMotion && r.state!=PlaneState.visible)
+                        ok=rescue(e,im,local,quality);
                     if(ok){
                         proposals[i]=local;
                         if(r.state==PlaneState.visible){
@@ -735,6 +780,8 @@ final class PlaneIdentities {
                 e.anchor=r.state==PlaneState.recovered?PlaneAnchor(im,r.corners):trials[i];
             }else if(r.state==PlaneState.tentative)e.pending=proposals[i];
             e.last=r;
+            if(rejectLookalikes && r.visible && changedCenter(*e,im,r.corners))
+                r.state=PlaneState.tentative;
             // Publish only after a weak initialization has survived a short window.
             // Keep following the internal hypothesis while holding the public ID.
             if(bridgeGaps){
@@ -947,4 +994,21 @@ unittest {
     assert(!ids.update(blank)[0].visible);
     assert(ids.update(pattern)[0].state==PlaneState.tentative);
     assert(ids.update(pattern)[0].state==PlaneState.recovered);
+}
+
+unittest {
+    auto a=Image(88,88),b=Image(88,88);
+    uint seed=12;
+    foreach(i,ref p;a.pixels){
+        seed=seed*1664525+1013904223;
+        p=cast(ubyte)(seed>>25);
+        b.pixels[i]=cast(ubyte)(p+48);
+    }
+    auto ids=new PlaneIdentities;
+    ids.rescueMotion=true;
+    ids.rejectLookalikes=true;
+    ids.add(0,a,[PlanePoint(8,8),PlanePoint(72,8),PlanePoint(72,72),PlanePoint(8,72)]);
+    assert(ids.update(a)[0].visible);
+    assert(!ids.update(b)[0].visible);
+    assert(ids.update(a)[0].visible);
 }
