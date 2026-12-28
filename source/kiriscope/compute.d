@@ -491,6 +491,27 @@ final class Context {
         }
     }
 
+    /// Transfer one byte per gray pixel, padded to a whole word.
+    Pipeline uploadPackedGray(const Image image) {
+        enforce(!closed && image.channels==1 && image.width && image.height);
+        version(BigEndian) return upload(image);
+        if(!run)return upload(image);
+        auto n=new Node;
+        auto w=n.w=image.width,h=n.h=image.height;
+        enforce(w<=65535*16 && h<=65535*16 && w<=(1u<<25)/h);
+        uint words=(w*h+3)/4;
+        auto packed=new uint[words];
+        (cast(ubyte[])packed)[0..w*h]=image.pixels[];
+        auto tmp=acquire(w,h);
+        scope(exit)foreach(ref slot;pool)if(slot.ptr==tmp)slot.busy=false;
+        n.buffer=acquire(w,h);
+        call(Request(Op.upload,words,1,0,0,null,tmp,packed.ptr));
+        call(Request(Op.studio,w,h,20,0,tmp,n.buffer));
+        counters.uploads++;counters.dispatches++;
+        n.ready=true;
+        return Pipeline(this,n,generation);
+    }
+
     Pipeline upload(const Image image) {
         enforce(!closed && image.width && image.height, "Closed context or empty image");
         auto n = new Node;
@@ -634,6 +655,24 @@ struct Pipeline {
         check();
         ctx.evaluate(node);
         return this;
+    }
+
+    Image downloadPackedGray() {
+        check();
+        enforce(node.kind!=Kind.input);
+        version(BigEndian) return download();
+        if(!ctx.run)return download();
+        execute();
+        uint w=node.w,h=node.h,words=(w*h+3)/4;
+        auto tmp=ctx.acquire(w,h);
+        scope(exit)foreach(ref slot;ctx.pool)if(slot.ptr==tmp)slot.busy=false;
+        auto packed=new uint[words];
+        ctx.call(Request(Op.studio,w,h,21,0,node.buffer,tmp));
+        ctx.call(Request(Op.download,words,1,0,0,tmp,null,packed.ptr));
+        ctx.counters.dispatches++;ctx.counters.downloads++;
+        auto dst=Image(w,h);
+        dst.pixels[]=(cast(ubyte[])packed)[0..w*h];
+        return dst;
     }
 
     Image download() {

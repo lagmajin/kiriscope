@@ -58,7 +58,7 @@ template <class Device> int invoke(void **state, Request *r) noexcept {
       break;
 #endif
     case 12:
-      if (r->sobel < 5 || r->sobel > 19) throw std::runtime_error("Invalid studio operation");
+      if (r->sobel < 5 || r->sobel > 21) throw std::runtime_error("Invalid studio operation");
       d->dispatch(*a,*b,*r);
       break;
     case 5:

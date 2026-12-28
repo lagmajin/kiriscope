@@ -311,6 +311,56 @@ final class PlaneIdentities {
     bool allowProjective=true;
     /// Enable local motion support for deforming or partly out-of-frame regions.
     bool localSupport;
+    bool refineSupport;
+    bool verifyRecovery;
+
+    // Independent samples between the 8x8 search sites. Never update the key on a miss.
+    private static bool verify(ref Entry e,const Image im,const ref Quad q){
+        double a=0,b=0,aa=0,bb=0,ab=0;
+        static PlanePoint site(const ref Quad corners,float u,float v){
+            return PlanePoint((1-v)*((1-u)*corners[0].x+u*corners[1].x)+v*((1-u)*corners[3].x+u*corners[2].x),
+                              (1-v)*((1-u)*corners[0].y+u*corners[1].y)+v*((1-u)*corners[3].y+u*corners[2].y));
+        }
+        foreach(y;1..14)foreach(x;1..14){
+            double p=pixel(e.templateImage,site(e.initial,x/14.0f,y/14.0f));
+            double r=pixel(im,site(q,x/14.0f,y/14.0f));
+            if(p<0||r<0)return false;
+            a+=p;b+=r;aa+=p*p;bb+=r*r;ab+=p*r;
+        }
+        aa-=a*a/169;bb-=b*b/169;
+        return aa>169 && bb>169 && ab-a*b/169>=0.70*sqrt(aa*bb);
+    }
+    // Search around the motion estimate, retaining both short and long term evidence.
+    private static bool refine(ref Entry e,const Image im,ref Quad q,out double quality){
+        Point start,prev,pred;
+        foreach(i,p;e.initial){
+            start.x+=p.x/4;start.y+=p.y/4;
+            prev.x+=e.last.corners[i].x/4;prev.y+=e.last.corners[i].y/4;
+            pred.x+=q[i].x/4;pred.y+=q[i].y/4;
+        }
+        Feature key,last,cur;
+        if(!describe(e.templateImage,start,1,0,key)||!describe(e.anchor.previous,prev,1,0,last))return false;
+        double best=-1,second=-1;
+        int bx,by;
+        double[289] scores;
+        foreach(y;-8..9)foreach(x;-8..9){
+            auto idx=(y+8)*17+x+8;
+            scores[idx]=-1;
+            if(!describe(im,Point(pred.x+x,pred.y+y),1,0,cur))continue;
+            double a=0,b=0;
+            foreach(k;0..49){a+=key.values[k]*cur.values[k];b+=last.values[k]*cur.values[k];}
+            if(a<0.38||b<0.64)continue;
+            auto score=0.38*a+0.62*b-0.001*(x*x+y*y);
+            scores[idx]=score;
+            if(score>best){best=score;bx=x;by=y;}
+        }
+        foreach(y;-8..9)foreach(x;-8..9)
+            if(abs(x-bx)+abs(y-by)>4)second=max(second,scores[(y+8)*17+x+8]);
+        if(best<0.66||best-second<0.035)return false;
+        foreach(ref p;q){p.x+=bx;p.y+=by;}
+        quality=best;
+        return true;
+    }
     private static bool support(ref Entry e,const Image im,Context gpu,out Quad q,out double quality){
         auto old=e.last.corners;
         Point center;
@@ -590,7 +640,12 @@ final class PlaneIdentities {
                 if(localSupport){
                     Quad local;
                     double quality;
-                    if(support(e,im,gpu,local,quality)){
+                    bool ok=support(e,im,gpu,local,quality);
+                    if(refineSupport){
+                        if(!ok)local=e.last.corners;
+                        ok=refine(e,im,local,quality);
+                    }
+                    if(ok){
                         proposals[i]=local;
                         if(r.state==PlaneState.visible){
                             foreach(j,ref p;proposals[i]){
@@ -611,7 +666,7 @@ final class PlaneIdentities {
                         r.similarity=geometric;
                     }
                 }
-                if(r.similarity>=0.84){
+                if(r.similarity>=0.84 && (!verifyRecovery || verify(e,im,proposals[i]))){
                     r.state=e.last.state==PlaneState.tentative && distance(e.pending,proposals[i])<=12
                         ?PlaneState.recovered:PlaneState.tentative;
                 }
@@ -652,7 +707,14 @@ unittest {
     assertThrown(ids.add(7,blank,q));
     ids.add(7,pattern,q);
     assertThrown(ids.add(7,pattern,q));
+    ids.verifyRecovery=true;
     assert(ids.update(blank)[0].state==PlaneState.hidden);
+    auto decoy=Image(88,88);
+    foreach(y;0..8)foreach(x;0..8){
+        int k=(12+y*8)*88+12+x*8;
+        decoy.pixels[k]=pattern.pixels[k];
+    }
+    assert(ids.update(decoy)[0].state==PlaneState.hidden);
     assert(ids.update(pattern)[0].state==PlaneState.tentative);
     assert(!ids.update(blank)[0].visible);
     assert(ids.update(pattern)[0].state==PlaneState.tentative);
@@ -715,4 +777,64 @@ unittest {
     foreach(i;12..52)mask[i*64+12..i*64+52]=255;
     auto r=trackSegmentedPlane(im,im,corners,mask,mask);
     assert(r.plane.valid && r.coverage==mask);
+}
+
+/// Sequential binary masks from SAM video output or a frame-indexed provider.
+/// A missing observation breaks the pair. No stale mask crosses a gap.
+final class MaskPlaneStream {
+    alias Provider=const(ubyte)[] delegate(size_t);
+    private Provider provider;
+    /// Reject implausible one-frame extrapolation off a small visible patch.
+    bool checkGeometry=true;
+    private static bool plausible(const(PlanePoint)[4] src,const(PlanePoint)[4] dst){
+        foreach(i,p;src){
+            auto q=src[(i+1)%4],a=dst[i],b=dst[(i+1)%4];
+            double len=(p.x-q.x)^^2+(p.y-q.y)^^2;
+            double next=(a.x-b.x)^^2+(a.y-b.y)^^2;
+            if(len>0 && !(next>=len*0.49 && next<=len*1.96))return false;
+        }
+        return true;
+    }
+    private ubyte[] previous;
+    private size_t index;
+    private uint width,height;
+    this(Provider source){enforce(source !is null);provider=source;}
+    void reset(){previous=null;index=0;width=height=0;}
+    SegmentedPlane next(const Image before,const Image current,PlanePoint[4] corners,Context gpu=null){
+        enforce(before.width==current.width && before.height==current.height);
+        if(!index){width=current.width;height=current.height;}
+        enforce(width==current.width && height==current.height);
+        ubyte[] fetch(size_t i){
+            auto src=provider(i);
+            if(!src.length)return null;
+            enforce(src.length==cast(size_t)width*height);
+            auto mask=new ubyte[src.length];
+            bool any;
+            foreach(j,v;src)if(v){mask[j]=255;any=true;}
+            return any?mask:null;
+        }
+        if(!index)previous=fetch(0);
+        auto observed=fetch(index+1);
+        SegmentedPlane r;
+        if(previous.length && observed.length)
+            r=trackSegmentedPlane(before,current,corners,previous,observed,2,gpu);
+        if(checkGeometry && r.plane.valid && !plausible(corners,r.plane.corners))r=SegmentedPlane.init;
+        previous=observed;
+        index++;
+        return r;
+    }
+}
+
+unittest {
+    auto im=Image(64,64);
+    uint seed=8;
+    foreach(ref p;im.pixels){seed=seed*1664525+1013904223;p=cast(ubyte)(seed>>24);}
+    auto mask=new ubyte[4096];mask[]=1;
+    PlanePoint[4] corners;
+    auto s=new MaskPlaneStream((size_t t)=>t==2?null:mask);
+    assert(s.next(im,im,corners).plane.valid);
+    assert(!s.next(im,im,corners).plane.valid);
+    assert(!s.next(im,im,corners).plane.valid);
+    s.reset();
+    assert(s.next(im,im,corners).coverage[2080]==255);
 }

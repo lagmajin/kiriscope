@@ -11,6 +11,20 @@ FN void spatial(uint gx,uint gy,uint lane,STUDIO_DST){
     __shared__ int spatialTile[324];
 #endif
     uint x=gx*16+lane%16,y=gy*16+lane/16;
+    // Four grayscale bytes per transfer word, including across odd row widths.
+    if(sobel==20 || sobel==21){
+        if(x>=w||y>=h)return;
+        uint k=y*w+x;
+        if(sobel==20){
+            dst[k]=((src[k/4]>>(8*(k%4)))&255u)*65793u;
+        }else if(k<(w*h+3u)/4u){
+            uint bits=0;
+            for(uint j=0;j<4;j++)
+                if(4*k+j<w*h)bits|=(src[4*k+j]&255u)<<(8*j);
+            dst[k]=bits;
+        }
+        return;
+    }
     if(sobel==17){
         if(x>=w||y>=h)return;
         float sum=0;

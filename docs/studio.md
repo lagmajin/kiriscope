@@ -226,3 +226,10 @@ Set `PlaneIdentities.localSupport = true` before update to add nine local LK sam
 ## Spatial pipeline
 
 `ctx.upload(gray).gaussianBlur.edges.threshold(60).download()` uses a radius-three Gaussian at sigma 1. Keep intermediate nodes lazy for two dispatches. Explicit execution materializes intermediate results. The second pass shares a vertical blur tile including a one-pixel halo for Sobel. GPU paths retain intermediate quantization. CPU and GPU arithmetic near a rounding boundary can flip a threshold decision.
+
+## Tracking and transfer options
+
+- Enable both `PlaneIdentities.localSupport` and `refineSupport` to search ±8 pixels around the local prediction (or the last center on a miss). The score combines the first patch, the last accepted patch and displacement. An ambiguous second peak can veto the local proposal. This can increase false accepts during occlusion.
+- Set `verifyRecovery` independently for a 13×13 appearance check before accepting a re-entry candidate. It does not guard an uninterrupted visible track. The three flags default to false.
+- `new MaskPlaneStream((size_t t) => masks[t])` accepts frame-indexed binary masks, one byte per pixel, for one object. Call `next(previous, current, corners, gpu)` on consecutive pairs starting with frames 0 and 1. A null or empty mask breaks continuity. Check `.plane.valid` and call `reset()` on seek. The default geometry check rejects edge length ratios outside 0.7–1.4. SAM inference is external. See ArtifactVisionLab experiments/run_samplane.ps1.
+- For grayscale IO try `ctx.uploadPackedGray(im).gaussianBlur.edges.threshold(60).downloadPackedGray()`. The host payload is rounded up to a multiple of four bytes. Two extra GPU passes use temporary device storage. Keep ordinary resident intermediates between the endpoints. Rebuild all native backends before use.
