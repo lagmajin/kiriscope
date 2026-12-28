@@ -59,6 +59,33 @@ build/track 120 80 frame000.png frame001.png frame002.png
 
 動画のデコード、カメラ入力、特徴点検出、OpenCV API互換は対象外です。追跡機能はD APIのみで利用できます。
 
+## CUDAでの点追跡とエフェクトの融合
+
+[CUDA版のビルドと比較結果](benchmarks/README.md)。通常のDUBビルドではCUDAやOpenCVを必要としません。以下は `import kiriscope;` と `import kiriscope.compute;` を使い、同じ寸法の2枚のImageを渡す例です。
+
+~~~d
+auto ctx = Context.open(Backend.cuda, "build/kiri_cuda.dll");
+scope(exit) ctx.close();
+Point[] points = [Point(80,64), Point(96,76)];
+auto states = [Kalman2D(points[0]), Kalman2D(points[1])];
+auto tracks = ctx.opticalFlow(previous, current, points);
+auto matches = ctx.matchTemplates(previous, current, points, points, 16);
+auto observations = points.dup;
+foreach (i, ref p; observations)
+    p = tracks[i].found ? tracks[i].position :
+        matches[i].found ? matches[i].position : Point(double.nan,double.nan);
+ctx.kalmanStep(states, observations);
+
+ubyte[256] invert;
+foreach (i, ref v; invert) v = cast(ubyte)(255-i);
+auto mask = ctx.upload(current).edges().curve(invert).threshold(80).download();
+ctx.reset();
+~~~
+
+`kalmanStep` は状態配列を1フレーム進めます。観測配列を省略すると全点を予測し、非有限の観測は点別にスキップします。画像の処理は点を配列でまとめ、呼び出しごとに転送して同期します。CPUの単点APIと同じ判定基準です。CUDAの制限は[GPU設計](docs/gpu-design.md)に記載しています。
+
+`curve` はCPUとCUDAで使える輝度の変換表です。入力0〜255に対応する256バイトを渡します。連続する表を合成し、途中で分岐やexecuteがなければ上のエフェクトはCUDAで1回のディスパッチになります。
+
 ## GPUでの実行（実験的）
 
 Vulkan Compute（GLSL / HLSL）、DirectX 12（HLSL）、オプションのCUDAに対応する共通APIです。[ビルド手順と検証状況](docs/gpu-design.md)を参照してください。

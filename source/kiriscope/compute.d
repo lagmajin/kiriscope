@@ -1,6 +1,7 @@
 module kiriscope.compute;
 
-import kiriscope : Image;
+import kiriscope : Image, Point, Kalman2D, TemplateMatch, FlowResult;
+import std.math : isFinite, abs;
 import std.exception : enforce;
 import std.string : fromStringz, toStringz;
 
@@ -24,12 +25,13 @@ private struct Request {
 }
 private alias Run = extern(C) int function(void**, Request*);
 private struct Slot { void* ptr; size_t capacity; bool busy; }
-private enum Kind { input, gray, edges, threshold }
+private enum Kind { input, gray, edges, threshold, curve }
 private class Node {
     Node parent;
     Kind kind;
     uint w, h, children;
     ubyte level;
+    ubyte[] table;
     Image cpu;
     void* buffer;
     bool ready;
@@ -41,6 +43,116 @@ struct Stats {
 
 /// Synchronous, single-threaded execution context. Load only trusted libraries.
 final class Context {
+    private struct Job {
+        int op, n, w, h, radius, extra;
+        double threshold, margin;
+        const(ubyte)* a, b;
+        const(Point)* points, centers;
+        double* output;
+        void* scratch;
+        size_t capacity;
+        char[512] error = 0;
+    }
+    private alias Track = extern(C) int function(void*, Job*);
+    private Track track;
+    private alias CurveRun = extern(C) int function(void*,Request*,const(ubyte)*);
+    private CurveRun curveRun;
+
+    private void submit(ref Job job) {
+        enforce(!closed && track !is null, "Tracking requires a CUDA tracking library");
+        size_t pixels = size_t(job.w)*job.h;
+        size_t size = 96 + size_t(job.n)*72;
+        if (job.op == 1) size += 2*pixels + 8*size_t(job.n)*(2*job.radius+1)^^2;
+        if (job.op == 2) size += 4*pixels;
+        job.capacity = (size+3) & ~size_t(3);
+        job.scratch = acquire(cast(uint)(job.capacity/4),1);
+        scope(exit) foreach (ref slot; pool) if (slot.ptr == job.scratch) slot.busy = false;
+        auto status = track(device,&job);
+        enforce(status == 0, job.error.ptr.fromStringz.idup);
+    }
+
+    /// Predict all states and optionally correct with finite observations.
+    /// A nonfinite coordinate indicates an occluded point.
+    void kalmanStep(Kalman2D[] states, const(Point)[] observations = null) {
+        static assert(Kalman2D.sizeof == 56 && Point.sizeof == 16);
+        enforce(states.length && states.length <= (1u<<20) &&
+                (!observations.length || observations.length == states.length), "Invalid batch");
+        Job j;
+        j.n = cast(int)states.length;
+        j.points = observations.length ? observations.ptr : null;
+        j.output = cast(double*)states.ptr;
+        submit(j);
+    }
+
+    private double[] imageJob(ref Job j, const Image previous, const Image current,
+                              const(Point)[] points) {
+        enforce(previous.width == current.width && previous.height == current.height &&
+                previous.width && previous.height && previous.width <= (1u<<25)/previous.height,
+                "Expected equal nonempty tracking images up to 32M pixels");
+        enforce(points.length && points.length <= (1u<<20), "Invalid point count");
+        foreach (p; points)
+            enforce(isFinite(p.x) && isFinite(p.y) && abs(p.x)<1e8 && abs(p.y)<1e8,
+                    "Invalid tracking coordinate");
+        const a = previous.channels == 1 ? previous : previous.gray();
+        const b = current.channels == 1 ? current : current.gray();
+        auto data = new double[points.length*5];
+        j.w = a.width;
+        j.h = a.height;
+        j.a = a.pixels.ptr;
+        j.b = b.pixels.ptr;
+        j.n = cast(int)points.length;
+        j.points = points.ptr;
+        j.output = data.ptr;
+        submit(j);
+        return data;
+    }
+
+    TemplateMatch[] matchTemplates(const Image previous, const Image current,
+                                   const(Point)[] anchors, const(Point)[] centers,
+                                   int radius = 48, int half = 10,
+                                   double threshold = 0.8, double margin = 0.08) {
+        enforce(radius >= 0 && radius <= 64 && half >= 1 && half <= 63 &&
+                threshold >= -1 && threshold <= 1 && margin >= 0 && margin <= 2 &&
+                anchors.length == centers.length &&
+                anchors.length <= (1u<<26)/((2*radius+1)^^2), "Invalid template parameters");
+        foreach (p; centers)
+            enforce(isFinite(p.x) && isFinite(p.y) && abs(p.x)<1e8 && abs(p.y)<1e8,
+                    "Invalid search center");
+        Job j;
+        j.op = 1;
+        j.radius = radius;
+        j.extra = half;
+        j.threshold = threshold;
+        j.margin = margin;
+        j.centers = centers.ptr;
+        auto data = imageJob(j,previous,current,anchors);
+        auto results = new TemplateMatch[anchors.length];
+        foreach (i,ref m; results) {
+            size_t k = 5*i;
+            m = TemplateMatch(Point(data[k],data[k+1]),data[k+2],data[k+3],data[k+4]!=0);
+        }
+        return results;
+    }
+
+    FlowResult[] opticalFlow(const Image previous, const Image current,
+                             const(Point)[] points, int radius = 7, int levels = 2,
+                             double maxError = 1) {
+        enforce(radius >= 1 && radius <= 7 && levels >= 0 && levels <= 15 &&
+                isFinite(maxError) && maxError >= 0, "Invalid CUDA flow parameters");
+        Job j;
+        j.op = 2;
+        j.radius = radius;
+        j.extra = levels;
+        j.threshold = maxError;
+        auto data = imageJob(j,previous,current,points);
+        auto results = new FlowResult[points.length];
+        foreach (i,ref f; results) {
+            size_t k = 5*i;
+            f = FlowResult(Point(data[k],data[k+1]),data[k+2],data[k+4]!=0);
+        }
+        return results;
+    }
+
     private Run run;
     private bool closed;
     private void* device;
@@ -71,6 +183,14 @@ final class Context {
             ctx.handle = dlopen(path.toStringz, RTLD_NOW | RTLD_LOCAL);
             enforce(ctx.handle !is null, "Cannot load " ~ path ~ ": " ~ dlerror().fromStringz.idup);
             ctx.run = cast(Run)dlsym(ctx.handle, symbol.toStringz);
+        }
+        if (backend == Backend.cuda) {
+            version (Windows) ctx.track = cast(Track)GetProcAddress(ctx.handle, "kiriscope_tracking_v1");
+            else ctx.track = cast(Track)dlsym(ctx.handle, "kiriscope_tracking_v1");
+        }
+        if (backend == Backend.cuda) {
+            version (Windows) ctx.curveRun = cast(CurveRun)GetProcAddress(ctx.handle, "kiriscope_curve_v1");
+            else ctx.curveRun = cast(CurveRun)dlsym(ctx.handle, "kiriscope_curve_v1");
         }
         if (!ctx.run) {
             ctx.close();
@@ -175,22 +295,43 @@ final class Context {
             auto end = path.length;
             bool sobel;
             uint level = 256;
-            // Keep branch points materialized. Fuse only gray -> Sobel -> threshold.
+            // Compose exact byte mappings in order. Never cross a cached branch
+            // or move a nonlinear operation ahead of a spatial filter.
+            ubyte[256] lut = void;
+            bool mapped;
             do {
                 auto n = path[--end];
                 if (n.kind == Kind.edges) sobel = true;
-                if (n.kind == Kind.threshold) level = n.level;
-                if (!end || n.children > 1 || level != 256 ||
-                    (sobel && path[end-1].kind == Kind.edges)) break;
+                if (n.kind == Kind.curve) {
+                    if (!mapped) {
+                        foreach (i,ref v; lut)
+                            v = cast(ubyte)(level == 256 ? i : (i > level ? 255 : 0));
+                    }
+                    foreach (ref v; lut) v = n.table[v];
+                    mapped = true;
+                }
+                if (n.kind == Kind.threshold) {
+                    if (mapped) {
+                        foreach (ref v; lut) v = v > n.level ? 255 : 0;
+                    } else if (level == 256 || n.level == 255) level = n.level;
+                }
+                if (!end || n.children > 1 ||
+                    (path[end-1].kind == Kind.edges && (sobel || mapped || level != 256))) break;
             } while (true);
             auto dst = path[end];
             if (run) {
                 dst.buffer = acquire(dst.w,dst.h);
-                call(Request(Op.dispatch,dst.w,dst.h,sobel,level,src.buffer,dst.buffer));
+                auto r = Request(Op.dispatch,dst.w,dst.h,sobel,level,src.buffer,dst.buffer);
+                if (mapped) {
+                    auto code = curveRun(device,&r,lut.ptr);
+                    enforce(code == 0,r.error.ptr.fromStringz.idup);
+                } else call(r);
                 counters.dispatches++;
             } else {
                 dst.cpu = sobel ? src.cpu.edges() : src.cpu.gray();
-                if (level < 256) dst.cpu = dst.cpu.threshold(cast(ubyte)level);
+                if (mapped) {
+                    foreach (ref v; dst.cpu.pixels) v = lut[v];
+                } else if (level < 256) dst.cpu = dst.cpu.threshold(cast(ubyte)level);
             }
             dst.ready = true;
             path.length = end;
@@ -222,6 +363,16 @@ struct Pipeline {
     Pipeline gray() { return append(Kind.gray); }
     Pipeline edges() { return append(Kind.edges); }
     Pipeline threshold(ubyte value) { return append(Kind.threshold,value); }
+
+    /// Apply an 8-bit luminance lookup table. Adjacent tables are composed.
+    Pipeline curve(const(ubyte)[] table) {
+        check();
+        enforce(table.length == 256, "A curve requires 256 values");
+        enforce(!ctx.run || ctx.curveRun !is null, "Curves require CPU or CUDA curve support");
+        auto child = append(Kind.curve);
+        child.node.table = table.dup;
+        return child;
+    }
 
     /// Materialize this result without a host transfer.
     Pipeline execute() {

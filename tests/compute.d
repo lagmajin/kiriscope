@@ -22,6 +22,25 @@ void main(string[] args) {
         assert(chain.gray().edges().threshold(95).download().pixels ==
                expected.edges().threshold(95).pixels);
         assert(chain.threshold(1).edges().download().pixels == expected.threshold(1).edges().pixels);
+        assert(chain.threshold(50).threshold(255).download().pixels ==
+               expected.threshold(50).threshold(255).pixels);
+        if (backend == Backend.cpu || backend == Backend.cuda) {
+            ubyte[256] invert;
+            foreach (i,ref v; invert) v = cast(ubyte)(255-i);
+            auto before = ctx.stats.dispatches;
+            auto fused = chain.edges().curve(invert).curve(invert).threshold(100);
+            assert(fused.download().pixels == expected.edges().threshold(100).pixels);
+            if (backend == Backend.cuda) assert(ctx.stats.dispatches == before+1);
+            auto branch = chain.threshold(60).curve(invert);
+            auto left = branch.edges();
+            auto right = branch.curve(invert);
+            invert[] = 0;
+            auto refImage = expected.threshold(60);
+            assert(right.download().pixels == refImage.pixels);
+            foreach (ref p; refImage.pixels) p = cast(ubyte)(255-p);
+            assert(left.download().pixels == refImage.edges().pixels);
+            assertThrown(chain.curve(invert[0..10]));
+        }
         ctx.reset();
         assertThrown(chain.gray());
     }

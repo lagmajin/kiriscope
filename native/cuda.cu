@@ -47,3 +47,23 @@ struct Device {
 EXPORT int kiriscope_v2_cuda(void **state, Request *r) {
   return invoke<Device>(state, r);
 }
+#include "tracking.cuh"
+
+struct Curve { unsigned char values[256]; };
+__global__ void applyCurve(Filter f, uint *dst, Curve curve) {
+  uint x=blockIdx.x*blockDim.x+threadIdx.x;
+  uint y=blockIdx.y*blockDim.y+threadIdx.y;
+  if (x<f.w && y<f.h)
+    dst[y*f.w+x]=uint(curve.values[f.filterPixel(x,y)&255u])*65793u;
+}
+EXPORT int kiriscope_curve_v1(void *state, Request *r, const Curve *curve) {
+  auto stream=static_cast<Device*>(state)->stream;
+  Filter f{static_cast<Buffer*>(r->src)->ptr,r->w,r->h,r->sobel,256};
+  auto dst=static_cast<Buffer*>(r->dst)->ptr;
+  applyCurve<<<dim3((r->w+15)/16,(r->h+15)/16),dim3(16,16),0,stream>>>(f,dst,*curve);
+  auto e=cudaGetLastError();
+  if (e==cudaSuccess) e=cudaStreamSynchronize(stream);
+  if (e==cudaSuccess) return 0;
+  std::snprintf(r->error,512,"%s",cudaGetErrorString(e));
+  return 1;
+}
