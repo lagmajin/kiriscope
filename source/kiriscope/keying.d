@@ -1042,3 +1042,57 @@ unittest{
     assert(selectStrandHistory(.1f,.05f,a,a,0,.1f)<.1f);
     assert(selectStrandHistory(.1f,.05f,a,a,1,.1f)==.1f);
 }
+/// Shape-free foreground proposals from a registered RGB plate.
+/// A changed pixel is evidence of foreground, not proof of transparency.
+ubyte[] plateRegion(const(ubyte)[] rgb,const(ubyte)[] plate,int w,int threshold=18){
+    import std.math : abs;
+    enforce(w>=5&&rgb.length==plate.length&&rgb.length<int.max&&rgb.length%w==0&&rgb.length/w%3==0&&rgb.length/w>=15&&threshold>0);
+    int h=cast(int)rgb.length/w/3;
+    auto diff=new int[w*h];
+    foreach(i,ref value;diff)foreach(c;0..3)value+=abs(int(rgb[i*3+c])-plate[i*3+c]);
+    auto mask=new ubyte[w*h];
+    foreach(y;0..h)foreach(x;0..w){
+        int sum,count;
+        foreach(j;max(0,y-2)..min(h,y+3))foreach(i;max(0,x-2)..min(w,x+3)){
+            sum+=min(240,diff[j*w+i]);++count;
+        }
+        mask[y*w+x]=sum>3L*threshold*count?255:0;
+    }
+    return mask;
+}
+unittest{
+    ubyte[300] a,b;
+    a[0..90]=255;
+    assert(plateRegion(a,b,10)[0]==255&&plateRegion(a,b,10)[99]==0);
+    assert(plateRegion(b,b,10)[0]==0);
+}
+/// Empirical risk by observed opacity, matte motion and correction magnitude.
+/// Call observe on labeled clips only. Candidate order must remain constant.
+struct StrandSelector {
+    double[6][36] loss=0;
+    long[36] count;
+    static int bucket(float opacity,float motion,float corrected){
+        int level=opacity<.03f?0:opacity<.4f?1:opacity<.95f?2:3;
+        int movement=motion<.004f?0:motion<.05f?1:2;
+        int lift=corrected-opacity<.01f?0:corrected-opacity<.12f?1:2;
+        return (level*3+movement)*3+lift;
+    }
+    void observe(int bin,double[6] cost){
+        enforce(bin>=0&&bin<36);
+        ++count[bin];
+        foreach(k,c;cost)loss[bin][k]+=c;
+    }
+    int choose(int bin,int fallback=4)const{
+        enforce(bin>=0&&bin<36&&fallback>=0&&fallback<6);
+        if(count[bin]<64)return fallback;
+        int best=fallback;
+        foreach(k;0..6)if(loss[bin][k]<loss[bin][best])best=k;
+        return best;
+    }
+}
+unittest{
+    StrandSelector policy;
+    assert(policy.choose(0)==4);
+    foreach(i;0..64)policy.observe(0,[1.,1.,0.,1.,1.,1.]);
+    assert(policy.choose(0)==2&&policy.choose(1)==4);
+}

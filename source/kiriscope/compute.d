@@ -15,7 +15,7 @@ version (Windows) {
 }
 
 
-private enum Op : uint { create, destroy, allocate, free, upload, dispatch, download, parallax }
+private enum Op : uint { create, destroy, allocate, free, upload, dispatch, download, parallax, sequenceMatch }
 private struct Request {
     Op op;
     uint w, h, sobel, level;
@@ -228,12 +228,32 @@ final class Context {
         memcpy(packed.ptr+2,prev.ptr,prev.length);
         memcpy(packed.ptr+2+plane,cur.ptr,cur.length);
         memcpy(packed.ptr+2+2*plane,rows.ptr,rows.length*16);
+        submitPatches(packed,rows,Op.parallax);
+    }
+
+    /// Upload each gray frame once. Group rows by adjacent pair, equal counts per pair.
+    void residentParallax(const(ubyte)[] frames,int width,int height,int[4][] rows){
+        import core.stdc.string : memcpy;
+        enforce(!closed&&run !is null&&track is null&&width>=15&&height>=15);
+        size_t n=size_t(width)*height;
+        enforce(n<=int.max-3&&frames.length%n==0&&frames.length/n>=2&&frames.length<=128*1024*1024);
+        uint count=cast(uint)(frames.length/n);
+        enforce(rows.length&&rows.length<=65535&&rows.length%(count-1)==0);
+        uint plane=cast(uint)((n+3)/4);
+        auto packed=new uint[4+plane*count+4*rows.length];
+        packed[0]=width;packed[1]=height;packed[2]=count;packed[3]=cast(uint)(rows.length/(count-1));
+        foreach(t;0..count)memcpy(packed.ptr+4+t*plane,frames.ptr+t*n,n);
+        memcpy(packed.ptr+4+plane*count,rows.ptr,rows.length*16);
+        submitPatches(packed,rows,Op.sequenceMatch);
+    }
+    private void submitPatches(uint[] packed,int[4][] rows,Op op){
+        uint words=cast(uint)packed.length;
         auto a=acquire(words,1);
         scope(exit)foreach(ref slot;pool)if(slot.ptr==a)slot.busy=false;
         auto b=acquire(words,1);
         scope(exit)foreach(ref slot;pool)if(slot.ptr==b)slot.busy=false;
         call(Request(Op.upload,words,1,0,0,null,a,packed.ptr));
-        call(Request(Op.parallax,words,1,2,cast(uint)rows.length,a,b));
+        call(Request(op,words,1,2,cast(uint)rows.length,a,b));
         call(Request(Op.download,cast(uint)rows.length*2,1,0,0,b,null,packed.ptr));
         foreach(i,ref r;rows){
             r[2]=cast(int)packed[2*i];r[3]=cast(int)packed[2*i+1];

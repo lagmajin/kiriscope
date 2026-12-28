@@ -247,3 +247,11 @@ assert(restored == doc);
 Both GLSL and HLSL use the same parallax workgroup implementation. The compute test also checks every pixel of four small rectangular frames against the CPU reference, including odd widths and border queries.
 
 For a stationary shot, steadyRim smooths the fitted upper rim when both scores are strong and the edge locations are close. Reinitialize the history on cuts. The parameters describe the vertex and curvature, so moving vertices may introduce geometric bias. selectStrandHistory optionally blends full-alpha history into weakly opaque areas with stable color and little motion evidence. Its floor is 95% of the lower bound. Keep it optional when boundary error matters more than temporal stability.
+
+## Processing adjacent pairs and open tracks
+
+* For incremental tracking, use memory.encoderBatch to encode each complete group on arrival. Store features until the next window is ready. This can reduce work after the final input arrives but adds dispatches.
+* Context.residentParallax (Vulkan and DX12) and sequence.residentCuda (kiriResident export) take contiguous grayscale frames and one flat array of int[4] queries. Provide the same number of queries per adjacent pair in time order. Frames remain on the GPU within a call. Host readback is synchronous. The graphics path supports 65535 total queries and up to 128 MiB of frame data subject to device storage limits.
+* keying.plateRegion returns binary foreground proposals from aligned RGB8 images. The 5x5 mean of clipped differences does not classify material or recover invisible surfaces.
+* memory.PersonGallery.update accepts one frame of observations. Use normalized appearance descriptors with consistent dimensions. Set left and right to the detection region bounds to age missing tracks near lateral edges more quickly. Exits are hypotheses. Interior losses count separately. Use a fresh gallery on cuts.
+* keying.StrandSelector learns a cost table for six candidates via observe. Use bucket with inferred alpha, temporal change and corrected opacity. For inference use choose with the same candidate order. Sparse bins fall back to candidate 4 by default. Keep all candidates and labels from evaluation videos out of training.

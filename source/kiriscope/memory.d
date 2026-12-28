@@ -853,3 +853,71 @@ int encoderRead(int total,int sent,int window=16){
 unittest{
     assert(encoderRead(49,16)==16&&encoderRead(49,48)==1);
 }
+/// One call per frame, including empty frames. IDs start at 1, zero is rejected.
+struct PersonObservation {
+    float x,y,height,confidence;
+    const(float)[] embedding;
+}
+struct PersonGallery {
+    private struct Track { int id,missed; PersonObservation last; float vx=0,vy=0; }
+    private Track[] tracks;
+    private int next=1;
+    int timeout=12;
+    int exits,lost;
+    float left=0,right=0;
+    int edgeTimeout=4;
+    int[] update(const(PersonObservation)[] detections){
+        import std.math : hypot;
+        enforce(timeout>=0&&timeout<10000);
+        auto result=new int[detections.length];
+        foreach(d;detections)enforce(d.height>0&&d.embedding.length&&isFinite(d.x)&&isFinite(d.y));
+        foreach(ref tr;tracks)++tr.missed;
+        while(true){
+            double best=.44;
+            size_t i,j;
+            foreach(k,tr;tracks)if(tr.missed)foreach(l,d;detections)if(!result[l]){
+                auto p=tr.last;
+                double gap=min(5,tr.missed);
+                double dist=hypot(d.x-p.x-gap*tr.vx,d.y-p.y-gap*tr.vy)/max(p.height,d.height);
+                if(dist>.55+.15*tr.missed)continue;
+                double score=descriptorCosine(p.embedding,d.embedding)-.20*dist;
+                if(score>best){i=k;j=l;best=score;}
+            }
+            if(best<=.44)break;
+            auto d=detections[j];
+            auto tr=&tracks[i];
+            tr.vx=.5f*(tr.vx+(d.x-tr.last.x)/tr.missed);
+            tr.vy=.5f*(tr.vy+(d.y-tr.last.y)/tr.missed);
+            tr.last=PersonObservation(d.x,d.y,d.height,d.confidence,d.embedding.dup);
+            tr.missed=0;
+            result[j]=tr.id;
+        }
+        size_t keep;
+        foreach(tr;tracks){
+            bool boundary=right>left&&min(tr.last.x-left,right-tr.last.x)<.25f*tr.last.height;
+            if(boundary&&tr.missed>edgeTimeout)++exits;
+            else if(tr.missed>timeout)++lost;
+            else tracks[keep++]=tr;
+        }
+        tracks.length=keep;
+        foreach(j,d;detections)if(!result[j]&&d.confidence>=.5f){
+            result[j]=next++;
+            tracks~=Track(result[j],0,PersonObservation(d.x,d.y,d.height,d.confidence,d.embedding.dup));
+        }
+        return result;
+    }
+    size_t active()const{return tracks.length;}
+}
+unittest{
+    PersonGallery g;
+    g.timeout=1;
+    PersonObservation[] a=[PersonObservation(1,2,8,.9f,[1f,0f])];
+    assert(g.update(a)[0]==1);
+    g.update(null);
+    assert(g.update(a)[0]==1);
+    g.update(null);g.update(null);
+    assert(g.active==0&&g.update(a)[0]==2&&g.lost==1);
+    g.right=100;g.edgeTimeout=0;
+    g.update(null);
+    assert(g.exits==1&&g.active==0);
+}

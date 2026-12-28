@@ -6,7 +6,12 @@ uint grayAt(uint start, int index) {
 void parallax(uint id, uint lane) {
     int width = int(src[0]), height = int(src[1]);
     uint plane = (width*height+3)/4;
+    uint start = 2;
     uint base = 2+2*plane+4*id;
+    if(sobel==3u){
+        start=4+(id/src[3])*plane;
+        base=4+src[2]*plane+4*id;
+    }
     int x = int(src[base]), y = int(src[base+1]);
     int u = int(src[base+2]), v = int(src[base+3]);
     bool valid = x>=3 && y>=3 && x<width-3 && y<height-3 &&
@@ -17,8 +22,8 @@ void parallax(uint id, uint lane) {
         int dx=int(lane%9)-4, dy=int(lane/9)-4;
         uint cost=12*(abs(dx)+abs(dy));
         for(int j=-3;j<=3;j++)for(int i=-3;i<=3;i++)if(i!=0||j!=0){
-            int a=int(grayAt(2,(v+dy+j)*width+u+dx+i));
-            int b=int(grayAt(2+plane,(y+j)*width+x+i));
+            int a=int(grayAt(start,(v+dy+j)*width+u+dx+i));
+            int b=int(grayAt(start+plane,(y+j)*width+x+i));
             cost+=min(40,abs(a-b));
         }
         InterlockedMin(patchBest,cost*128+lane);

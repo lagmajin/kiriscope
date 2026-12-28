@@ -1117,3 +1117,16 @@ unittest{
     import std.exception : assertThrown;
     assertThrown(gpuParallax(null,null,null,0,null));
 }
+alias ResidentKernel = extern(C) int function(const(ubyte)*,int,int,int,int*,int);
+void residentCuda(ResidentKernel kernel,const(ubyte)[] frames,int w,int h,int[4][] rows){
+    enforce(kernel !is null&&w>=15&&h>=15);
+    size_t n=size_t(w)*h;
+    enforce(n<=int.max&&frames.length%n==0&&frames.length/n>=2&&frames.length/n<=int.max);
+    int length=cast(int)(frames.length/n);
+    enforce(rows.length&&rows.length<=int.max&&rows.length%(length-1)==0);
+    enforce(kernel(frames.ptr,w,h,length,rows[0].ptr,cast(int)rows.length)==0,"CUDA resident search failed");
+}
+unittest{
+    import std.exception : assertThrown;
+    assertThrown(residentCuda(null,null,0,0,null));
+}

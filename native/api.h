@@ -42,7 +42,8 @@ template <class Device> int invoke(void **state, Request *r) noexcept {
       break;
 #ifdef KIRI_PATCH_SEARCH
     case 7:
-      r->sobel = 2;
+    case 8:
+      r->sobel = r->op == 7 ? 2 : 3;
       d->dispatch(*a, *b, *r);
       break;
 #endif

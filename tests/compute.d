@@ -30,6 +30,11 @@ void main(string[] args) {
                 auto result=parallaxMatch(prev,cur,width,row[0],row[1],row[2],row[3]);
                 row[2]=result[0];row[3]=result[1];
             }
+            auto resident=queries~queries;
+            ctx.residentParallax(prev~cur~prev,width,height,resident);
+            auto reversed=queries.dup;
+            ctx.parallax(cur,prev,width,reversed);
+            assert(resident==expected~reversed);
             ctx.parallax(prev,cur,width,queries);
             assert(queries==expected);
         }

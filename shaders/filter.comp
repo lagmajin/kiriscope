@@ -11,7 +11,7 @@ layout(push_constant) uniform Params { uint w, h, sobel, level; };
 #define InterlockedMin atomicMin
 #include "parallax.hlsli"
 void main() {
-    if (sobel==2u) { parallax(gl_WorkGroupID.x,gl_LocalInvocationIndex); return; }
+    if (sobel>=2u) { parallax(gl_WorkGroupID.x,gl_LocalInvocationIndex); return; }
     uvec2 p = gl_GlobalInvocationID.xy;
     if (p.x < w && p.y < h)
         dst[p.y*w+p.x] = filterPixel(int(p.x),int(p.y));
