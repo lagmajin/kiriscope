@@ -31,3 +31,35 @@ advanceBoxes(inner, outer, m);
 幅256の float BGRA 画像を想定。矩形は中心と半幅・半高さで指定する。末尾の true はサブピクセル補間を有効にする。有効かつ信頼度が0.3を超えると両矩形を移動する。無地のテンプレートでも OpenCV 互換動作で信頼度1になり得る。遮蔽や無地の判定は別途必要。
 
 [比較条件と結果](https://github.com/lagmajin/ArtifactVisionLab/blob/main/experiments/results/tools/core_port.md)
+
+## マスク・平面追跡・手ぶれ補正・色と合成
+
+[studiofx.d](../source/kiriscope/studiofx.d) の API は import kiriscope で使える。画像は行間の余白なし。別バッファを使う場合は領域を重ねない。
+
+```d
+RotoFilter filter;
+filter.apply(coverage, width, 7, -3, 0.85f);
+StudioLevels(20,235,1.2,4,248).apply(rgba, corrected);
+studioComposite(base, corrected, dst, StudioBlend.overlay, 0.73f);
+```
+
+- coverage は 0〜1 の float。順にフェザー半径、拡張量（負は収縮）、不透明度。0.5px を超える半径は切り上げて上限64。端を複製する縦横のボックス平均と正方形の最大・最小フィルタ。作業領域を再利用するので並列処理ではスレッドごとに用意する。
+- StudioLevels は入力黒・白、ガンマ、出力黒・白。黒白点は0〜255で指定し、float RGBA の RGB のみに適用する。studioComposite はストレート RGBA。元関数に合わせ上層のαは自動乗算しない。最後の引数に上層α込みの一定の不透明度を渡す。画素ごとに異なる上層αを使うときは画素単位で渡す。
+- 平面追跡だけ [OpenCVアダプター](../native/studio_plane.cpp) を使える。OpenCV core、imgproc、video、calib3d とリンクして共有ライブラリにし、kiriFlow と kiriFit をそれぞれ PlaneBackend.flow と fit に設定する。ロード例は[比較コード](https://github.com/lagmajin/ArtifactVisionLab/blob/main/experiments/studio_fx.d)。アダプターを使わず同じ C ABI の関数を提供してもよい。
+
+```d
+auto result = trackPlane(backend, prevGray8, nextGray8, width, corners, 3);
+if (result.valid) corners = result.corners;
+```
+
+四隅は投影対象。特徴点は画像全体から最大500点選ぶ。四隅の内側だけに追跡を限定しない。インライア4点以上かつ比率15%以上で有効。無効時は行列を使用しない。
+
+```d
+motions[i] = estimateCamera(previousPoints, currentPoints);
+smoothCamera(motions, smoothed, 9, false);
+stabilizeRGB32(inputPixels, width, outputPixels, outputWidth, smoothed[i]);
+```
+
+対応点は MaskPoint 配列を4組以上渡す。全時刻の CameraMotion が揃った後に別配列へ平滑化し、uint の RGB32 を逆変換して画面端を複製する。smoothCamera の末尾を省略すると元の拡大率の和に1を加える挙動を再現する。静止時に等倍を保つには false を指定する。映像の読み書きと特徴点の対応付けは呼び出し側で行う。
+
+[速度と精度の比較](https://github.com/lagmajin/ArtifactVisionLab/blob/main/experiments/results/tools/studio_fx.md)
