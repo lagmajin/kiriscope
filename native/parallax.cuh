@@ -269,7 +269,7 @@ __global__ void adaptivePatch(const unsigned char* ref,const unsigned char* prev
         if(t<49)patch[t]=ref[(seed.y+t/7-3)*w+seed.x+t%7-3];
         return;
     }
-    int span=p.z?15:(mode>=5?49:31);
+    int span=p.z?(mode==8?21:15):(mode>=5&&mode<=8?49:31);
     int cx=p.x,cy=p.y;
     if(!p.z&&mode>=4){
         cx=max(3,min(w-4,p.x+__float2int_rn(seed.z/16.f)));
@@ -292,7 +292,22 @@ __global__ void adaptivePatch(const unsigned char* ref,const unsigned char* prev
         }
         int cost=p.z?recent+min(learned,1100)/5+6*(abs(dx)+abs(dy)):
             min(first,learned)+3*(abs(dx)+abs(dy));
-        if(!p.z&&mode==6)cost+=12*max(0,max(abs(dx),abs(dy))-15);
+        if(mode==13&&p.z)cost=recent+min(learned,1100)/3+6*(abs(dx)+abs(dy));
+        if(mode==14&&p.z)cost=recent+min(learned,1100)/8+4*(abs(dx)+abs(dy));
+        if(mode==15&&p.z)cost=recent+min(learned,1100)/5+9*(abs(dx)+abs(dy));
+        if(mode==10&&p.z)cost+=min(first,1000)/8;
+        if(!p.z&&mode>=7&&mode<=8){
+            // Coarse context outside the 7x7 core penalizes accidental local matches.
+            int context=0;
+            for(int b=-9;b<=9;b+=3)for(int a=-9;a<=9;a+=3){
+                if(abs(a)<=3&&abs(b)<=3)continue;
+                int sx=min(w-1,max(0,seed.x+a)),sy=min(h-1,max(0,seed.y+b));
+                int tx=min(w-1,max(0,x+a)),ty=min(h-1,max(0,y+b));
+                context+=min(48,abs(int(cur[ty*w+tx])-ref[sy*w+sx]));
+            }
+            cost+=context/3;
+        }
+        if(!p.z&&mode>=6)cost+=12*max(0,max(abs(dx),abs(dy))-15);
         local=min(local,cost*4096+j);
     }
     atomicMin(&best,local);
@@ -306,7 +321,7 @@ __global__ void adaptivePatch(const unsigned char* ref,const unsigned char* prev
             first+=min(60,abs(v-int(ref[(seed.y+b)*w+seed.x+a])));
             learned+=min(60,abs(v-int(patch[i])));
         }
-        bool ok=min(first,learned)<=49*(p.z?24:19)||(p.z&&recent<=49*18);
+        bool ok=min(first,learned)<=49*(p.z?24:(mode>=13?19:mode>=11?16:mode>=9?24:19))||(p.z&&recent<=49*(mode==12?16:18));
         if(ok&&p.z&&recent<49*10&&learned<49*20)
             for(int i=0;i<49;i++)patch[i]=(3*patch[i]+cur[(y+i/7-3)*w+x+i%7-3]+2)/4;
         if(mode>=4){
@@ -384,4 +399,39 @@ EXPORT int kiriSearchStream(PatchRing** state,const unsigned char* pixels,int w,
 
 EXPORT int kiriWeightedSearchStream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
     return anchorImpl(state,pixels,w,h,rows,count,6);
+}
+
+EXPORT int kiriContextStream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+    return anchorImpl(state,pixels,w,h,rows,count,7);
+}
+EXPORT int kiriContextWideStream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+    return anchorImpl(state,pixels,w,h,rows,count,8);
+}
+
+EXPORT int kiriRetryStream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+    return anchorImpl(state,pixels,w,h,rows,count,9);
+}
+EXPORT int kiriRetryAnchorStream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+    return anchorImpl(state,pixels,w,h,rows,count,10);
+}
+
+EXPORT int kiriStrict11Stream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+    return anchorImpl(state,pixels,w,h,rows,count,11);
+}
+
+EXPORT int kiriStrict12Stream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+    return anchorImpl(state,pixels,w,h,rows,count,12);
+}
+
+
+EXPORT int kiriMotion13Stream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+    return anchorImpl(state,pixels,w,h,rows,count,13);
+}
+
+EXPORT int kiriMotion14Stream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+    return anchorImpl(state,pixels,w,h,rows,count,14);
+}
+
+EXPORT int kiriMotion15Stream(PatchRing** state,const unsigned char* pixels,int w,int h,int4* rows,int count){
+    return anchorImpl(state,pixels,w,h,rows,count,15);
 }

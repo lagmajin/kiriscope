@@ -1538,12 +1538,78 @@ unittest{
 }
 
 /// Use a second model only inside a supported region.
-ubyte[] glassUnion(const(float)[] original,const(float)[] extra,const(ubyte)[] support){
+ubyte[] glassUnion(const(float)[] original,const(float)[] extra,const(ubyte)[] support,float firstThreshold=0,float extraThreshold=0){
     enforce(original.length==extra.length&&original.length==support.length);
     auto output=new ubyte[original.length];
-    foreach(i,ref p;output)p=cast(ubyte)(support[i]&&(original[i]>=0||extra[i]>=0));
+    foreach(i,ref p;output)p=cast(ubyte)(support[i]&&(original[i]>=firstThreshold||extra[i]>=extraThreshold));
     return output;
 }
 unittest{
     assert(glassUnion([1f,-1f,1f],[-1f,1f,1f],[ubyte(1),1,0])==[1,1,0]);
+}
+
+/// Suppress isolated responses and restore bounded holes by 4-connectivity.
+ubyte[] cleanGlass(const(ubyte)[] mask,int w,int minArea,int maxHole,bool fillFirst=false){
+    enforce(w>=2&&mask.length%w==0&&mask.length<int.max&&minArea>=0&&maxHole>=0);
+    auto result=mask.dup;
+    int n=cast(int)mask.length;
+    auto queue=new int[n];
+    auto seen=new bool[n];
+    foreach(value;fillFirst?[0,1]:[1,0]){
+        seen[]=false;
+        foreach(i;0..n)if(!seen[i]&&result[i]==value){
+            bool border=false;
+            int end=1;
+            queue[0]=i;seen[i]=true;
+            for(int j=0;j<end;++j){
+                int k=queue[j];
+                border|=k<w||k>=n-w||k%w==0||k%w==w-1;
+                foreach(d;[-w,w,-1,1]){
+                    if((d==-1&&k%w==0)||(d==1&&k%w==w-1))continue;
+                    long q=long(k)+d;
+                    if(q>=0&&q<n&&!seen[q]&&result[q]==value){
+                        seen[q]=true;queue[end++]=cast(int)q;
+                    }
+                }
+            }
+            if(value?end<minArea:!border&&end<=maxHole)
+                foreach(k;queue[0..end])result[k]=cast(ubyte)(1-value);
+        }
+    }
+    return result;
+}
+unittest{
+    ubyte[] a=[1,1,1,0,1,1,0,1,0,0,1,1,1,0,0];
+    auto b=cleanGlass(a,5,2,1);
+    assert(b[6]==1&&b[4]==0&&b[3]==0);
+}
+
+
+/// Causal filter of the correction residual. Reset at cuts and invalid motion.
+float strandResidual(float alpha,float corrected,float previous,float retention){
+    import std.algorithm : clamp;
+    enforce(retention>=0&&retention<=1);
+    if(alpha<=0||alpha>=1)return alpha;
+    return clamp(corrected+(previous-(corrected-alpha))*retention,0f,1f);
+}
+unittest{
+    assert(strandResidual(.5f,.75f,0,.5f)==.625f);
+    assert(strandResidual(0,.2f,.2f,.5f)==0);
+}
+
+/// One synchronous pass, binary mask, preserve the outermost ring.
+ubyte[] voteGlass(const(ubyte)[] mask,int w,int keep,int add){
+    enforce(w>=3&&mask.length%w==0&&keep>=0&&keep<=add&&add<=9);
+    auto outMask=mask.dup;
+    foreach(i,p;mask){
+        if(i<w||i>=mask.length-w||i%w==0||i%w==w-1)continue;
+        int votes=0;
+        foreach(k;[i-w,i,i+w])votes+=mask[k-1]+mask[k+1]+mask[k];
+        outMask[i]=cast(ubyte)(votes>=(p?keep:add));
+    }
+    return outMask;
+}
+unittest{
+    ubyte[] a=[0,0,0,0,1,0,0,0,0];
+    assert(!voteGlass(a,3,2,6)[4]&&a[4]);
 }

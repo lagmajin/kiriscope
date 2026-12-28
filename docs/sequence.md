@@ -331,3 +331,12 @@ glassUnion は同じ寸法で同じ向きの新旧CNNのロジットと輪郭候
 IdentityMemory はトラックごとに作り、observe(frame, observation) に端からの距離、身長、検出信頼度、外見特徴を渡す。信頼度、端からの距離、過去特徴との整合性、鮮度で5件を選ぶ。keepRecent は0〜4で最新の指定件数の除外を防ぐ。references は参照配列を返す。照合側で内容を変更しない。終了時はトラックごと解放する。
 
 StrandProfile.selectOrSkip は補正前を0とした相対損失で候補を比較する。期待改善が margin を超えなければ−1を返す。この場合は入力αを維持する。0.001は0.1%の相対改善を要求する設定。
+
+### Overlapping feature windows and recovery experiments
+
+For a 16-frame online window with 8 new frames, write the encoder output into the inactive bank at offset 8, copy the previous tail into its prefix, then swap banks. Keep the previous bank alive until readers finish. This avoids a temporary clone. CUDA Graph capture of the PyTorch transformer stays in the Lab harness. Total latency varied across runs.
+
+- CUDA patch streams keep the original ABI. Start each variant with an empty ring. kiriMotion15Stream increases the visible displacement penalty from 6 to 9 per Manhattan pixel. Context and retry streams test wider evidence and acceptance thresholds. These are opt-in experiments.
+- cleanGlass uses a binary mask. At 256 square, try filling enclosed holes up to 256 pixels before removing components smaller than 64 pixels. Inspect individual false positives. voteGlass counts eight neighbours. glassUnion accepts independent logit thresholds.
+- recentAppearance weights chronological observations by decay raised to age. Zero uses only the last vector. This score assumes fresh track history.
+- strandResidual filters the correction at corresponding pixels. Pass zero retention on reset. Avoid automatic use across clips where edge error rises.

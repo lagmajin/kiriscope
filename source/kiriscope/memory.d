@@ -1106,3 +1106,22 @@ unittest{
     auto refs=m.references();
     assert(refs.length==5&&refs[$-1][0]==1);
 }
+
+/// Cosine score for oldest-to-newest descriptors, with exponential recency.
+double recentAppearance(const(float)[] query,const(float[])[] history,double decay){
+    import kiriscope.sequence : descriptorCosine;
+    import std.exception : enforce;
+    enforce(history.length>0&&decay>=0&&decay<=1);
+    double sum=0,mass=0;
+    foreach(v;history){
+        enforce(v.length==query.length);
+        sum=sum*decay+descriptorCosine(query,v);
+        mass=mass*decay+1;
+    }
+    return sum/mass;
+}
+unittest{
+    float[][] h=[[0f,1f],[1f,0f]];
+    assert(recentAppearance(h[1],h,1)==.5);
+    assert(recentAppearance(h[1],h,0)==1);
+}
