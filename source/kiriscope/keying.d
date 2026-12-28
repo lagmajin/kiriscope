@@ -580,3 +580,44 @@ unittest {
     foreach(x;0..4)foreach(y;0..4)
         assert(glassWindow(x,y)+glassWindow(x+4,y)+glassWindow(x,y+4)+glassWindow(x+4,y+4)==1);
 }
+
+/// Attenuate contributions from blocks across a refractive discontinuity.
+float glassAffinity(float t,float referenceT,int dx,int dy,float scale=1){
+    enforce(scale>0,"Invalid edge scale");
+    float delta=(t-referenceT)/(.06f*scale);
+    float motion=(float(dx)*dx+float(dy)*dy)/(9f*scale*scale);
+    float a=1+delta*delta+motion;
+    return 1/(a*a);
+}
+unittest {
+    assert(glassAffinity(.5f,.5f,0,0)==1);
+    assert(glassAffinity(.5f,.7f,0,0)<.01f);
+    assert(glassAffinity(.5f,.5f,6,0)<.05f);
+}
+
+/// Check if most of an 8x8 aligned block supports one additive reflection color.
+bool stableReflection(const(KeyRGB)[] observed,const(KeyRGB)[] plate,float transmission,
+                      float tolerance=.005f){
+    import std.algorithm : sort;
+    import std.math : abs;
+    enforce(observed.length==64&&plate.length==64&&tolerance>0,"Expected aligned 8x8 blocks");
+    KeyRGB[64] colors;
+    foreach(j;0..64)colors[j]=localReflection(transmission,observed[j],plate[j]).reflection;
+    KeyRGB center;
+    foreach(c;0..3){
+        float[64] values;
+        foreach(j;0..64)values[j]=colors[j][c];
+        values[].sort;
+        center[c]=values[32];
+    }
+    int votes;
+    foreach(r;colors)if(abs(r[0]-center[0])+abs(r[1]-center[1])+abs(r[2]-center[2])<tolerance)++votes;
+    return votes>=40;
+}
+unittest {
+    KeyRGB[64] o,p;
+    foreach(i;0..64){p[i]=[0,0,0];o[i]=[float(i<20),0,0];}
+    assert(stableReflection(o,p,1));
+    foreach(i;20..32)o[i]=[1,0,0];
+    assert(!stableReflection(o,p,1));
+}

@@ -451,3 +451,56 @@ unittest {
         assert(!s.update(true,.9));
     }
 }
+
+/// Fraction of blocks with no close appearance match or a large estimated displacement.
+double motionRisk(const(ubyte)[] prev,const(ubyte)[] cur,int width){
+    import std.math : abs;
+    enforce(width>=32&&prev.length==cur.length&&cur.length%width==0&&cur.length/width>=32&&cur.length<int.max,"Invalid gray frames");
+    int count,risky;
+    for(int y=8;y<cur.length/width-14;y+=16)for(int x=8;x<width-14;x+=16){
+        int best=int.max,shift;
+        foreach(d;[0,-2,2,-4,4,-6,6])foreach(e;[0,-2,2,-4,4,-6,6]){
+            int sad;
+            for(int v=0;v<8;v+=2)for(int u=0;u<8;u+=2){
+                int i=(y+v)*width+x+u;
+                sad+=abs(int(cur[i])-prev[i+d+e*width]);
+            }
+            if(sad<best){best=sad;shift=d*d+e*e;}
+        }
+        risky+=best>16*20||shift>=36;
+        ++count;
+    }
+    return double(risky)/count;
+}
+int[] motionSchedule(const(double)[] risk,double limit){
+    enforce(risk.length&&risk.length<int.max&&limit>=0&&limit<=1,"Invalid motion schedule");
+    int[] ids=[0];
+    for(int i=1;i<risk.length;++i)
+        if(i+1==risk.length||i-ids[$-1]>=2||risk[i]>=limit||risk[i+1]>=limit)ids~=i;
+    return ids;
+}
+unittest {
+    assert(motionSchedule([0.,0.,.8,0.,0.],.5)==[0,1,2,4]);
+    ubyte[1024] a,b;
+    b[]=255;
+    assert(motionRisk(a,a,32)==0&&motionRisk(a,b,32)==1);
+}
+
+/// Two objects, two unlabeled mask slots. Each point votes once for a bijection.
+/// Return -1 on insufficient support or a tie, 0 for direct and 1 for swapped.
+int matchPair(const(int)[] first,const(int)[] second,int minimum=2){
+    enforce(minimum>0,"Invalid support");
+    int direct,swapped;
+    foreach(group,slots;[first,second])foreach(slot;slots){
+        enforce(slot>=-1&&slot<=1,"Invalid detection index");
+        if(slot<0)continue;
+        if(slot==group)++direct;else ++swapped;
+    }
+    if(max(direct,swapped)<minimum||direct==swapped)return -1;
+    return int(swapped>direct);
+}
+unittest {
+    assert(matchPair([1,1,0],[0,-1])==1);
+    assert(matchPair([0],[0])== -1);
+    assert(matchPair([-1],[-1])== -1);
+}

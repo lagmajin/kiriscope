@@ -818,3 +818,43 @@ unittest {
     assert(dampReversal(.52f,.51f,.505f,.52f,0)==.52f);
     assert(dampReversal(.50f,.51f,.505f,.50f,.1f)==.50f);
 }
+
+/// Use reversal damping only where the warp is stable. Suppress memory on motion.
+float motionSafeDepth(float current,float previousRaw,float history,float filtered,float width,
+                      float speed,float roundTrip,float motionLimit=1){
+    import std.math : abs;
+    enforce(speed>=0&&roundTrip>=0&&motionLimit>0,"Invalid flow");
+    if(roundTrip>.5f||speed>=motionLimit||abs(current-previousRaw)>.02f)return current;
+    return dampReversal(current,previousRaw,history,filtered,width,.75f);
+}
+unittest {
+    assert(motionSafeDepth(.5f,.51f,.505f,.504f,0,2,0)==.5f);
+    assert(motionSafeDepth(.5f,.51f,.505f,.504f,0,0,0)>.504f);
+}
+
+/// Keep established filtering on large changes, relax only small stable reversals.
+float selectiveDepth(float current,float previousRaw,float history,float filtered,float width,
+                     float speed,float roundTrip,float limit=.01f){
+    import std.math : abs;
+    enforce(speed>=0&&roundTrip>=0&&limit>=0,"Invalid flow or depth limit");
+    if(speed>=1||roundTrip>.5f){
+        if(abs(current-previousRaw)>limit&&abs(current-filtered)<.01f)return current;
+        return filtered;
+    }
+    return dampReversal(current,previousRaw,history,filtered,width,.75f);
+}
+unittest {
+    assert(selectiveDepth(.5f,.55f,.55f,.505f,0,2,0)==.5f);
+    assert(selectiveDepth(.5f,.51f,.505f,.504f,0,0,0)>.504f);
+}
+
+/// Reduce existing corrections in motion, add low-amplitude damping away from it.
+float balancedMotionDepth(float current,float raw,float history,float filtered,float width,
+                          float speed,float roundTrip,float retain=.9f){
+    enforce(retain>=0&&retain<=1&&speed>=0&&roundTrip>=0,"Invalid motion weighting");
+    if(speed>=1||roundTrip>.5f)return current+retain*(filtered-current);
+    return dampReversal(current,raw,history,filtered,width,.75f);
+}
+unittest {
+    assert(balancedMotionDepth(.5f,.51f,.51f,.51f,0,2,0,.5f)==.505f);
+}

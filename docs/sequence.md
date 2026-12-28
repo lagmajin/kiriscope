@@ -166,3 +166,10 @@ assert(restored == doc);
 - sequence.dampReversal はワープ済みの前回生深度と処理履歴との差を使い、平坦部の小さな揺り戻しを減衰する。呼び出し側で不確かなワープを除外する。
 - keying.glassWindow(x,y) は8×8のブロック内画素に対する三角窓。重なった合成結果を重み付き加算し、重みの合計で割る。4画素間隔では内部で重みの総和が1になる。
 - memory.ReturnLatch を点ごとに保持して update(visible, evidence) を毎フレーム呼ぶ。既定は5フレーム以上の不可視後、6フレーム以内に2回連続で相関0.55以上かつ可視なら一度だけ true。遮蔽前の特徴は判定窓内で固定し、対象を変えたら状態も初期化する。
+
+## 適応的な入力と物体対応
+
+- memory.motionRisk は連続した同サイズのグレー画像で、対応が悪いか大きく動いたブロックの比率を返す。遮蔽以外の照明変化にも反応する。先頭を0としたフレーム別の値を motionSchedule に渡すと、通常2フレーム間隔で、閾値以上の変化の前後と両端を残す。1フレーム先を参照する。
+- sequence.balancedMotionDepth(current, raw, history, filtered, width, speed, roundTrip, retain) は動きが大きい場合に既存補正を retain 倍に縮小し、安定域では反転を抑える。正規化深度と位置合わせ済みの履歴を使用。実験では retain=0.995 を比較。motionSafeDepth と selectiveDepth は履歴棄却を強める比較用。
+- keying.glassAffinity は基準ブロックとの透過率および屈折変位の差から重みを返す。glassWindow に掛けて合計で正規化する。変位だけを見る場合は二つの透過率に同じ値を渡す。stableReflection は位置合わせ済み8×8で加算光がほぼ一定かを判定する。
+- memory.matchPair(first, second, minimum) は二物体に属する点ごとに、現在の検出マスク番号0、1または欠測−1を渡す。返り値0なら順対応、1なら逆対応、−1なら保留し以前のIDを保持する。同一マスクの重複割当を避ける二物体用の処理。物体検出や未知の点のグループ分けは呼び出し側で行う。
