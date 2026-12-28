@@ -393,3 +393,61 @@ unittest {
     assert(retryReturn([true,true,true],[.1,.7,.2],.55,true)==-1);
     assert(retryReturn([true,false,true],[.9,.9,.9])==-1);
 }
+
+/// Interpolate coordinates and choose the nearest visibility, preferring the past on ties by default.
+float[3] sparseTrackSample(const(float)[] packed,int points,int point,int frames,int step,int t,bool futureTie=false){
+    enforce(points>0&&point>=0&&point<points&&frames>0&&step>0&&t>=0&&t<frames,"Invalid track index");
+    long samples=1+(frames-1L+step-1)/step;
+    enforce(packed.length==samples*points*3,"Invalid track length");
+    int left=t/step*step,right=cast(int)min(frames-1L,left+long(step));
+    auto i=(size_t(t/step)*points+point)*3;
+    if(t==left)return [packed[i],packed[i+1],packed[i+2]];
+    auto j=i+3*size_t(points);
+    float a=float(t-left)/(right-left);
+    return [packed[i]+a*(packed[j]-packed[i]),packed[i+1]+a*(packed[j+1]-packed[i+1]),packed[(a>.5f||(futureTie&&a==.5f)?j:i)+2]];
+}
+unittest {
+    float[] p=[0,0,1,4,6,0,5,8,1];
+    assert(sparseTrackSample(p,1,0,4,2,1)==[2,3,1]);
+    assert(sparseTrackSample(p,1,0,4,2,1,true)==[2,3,0]);
+    assert(sparseTrackSample(p,1,0,4,2,3)==[5,8,1]);
+}
+
+/// Per-track return latch. Feed every frame, including missing observations.
+/// The first visible frame after minGap opens a bounded confirmation window.
+struct ReturnLatch {
+    private int gap,remaining;
+    private bool prior,initialized;
+    bool update(bool visible,double evidence,int window=6,int minGap=5,double threshold=.55){
+        enforce(window>=2&&minGap>=1&&threshold>=-1&&threshold<=1,"Invalid return policy");
+        if(!visible){
+            if(initialized)gap=min(int.max-1,gap)+1;
+            prior=false;
+            if(remaining>0)--remaining;
+            return false;
+        }
+        initialized=true;
+        if(gap>=minGap)remaining=window;
+        gap=0;
+        if(!remaining)return false;
+        --remaining;
+        bool good=evidence>=threshold;
+        if(prior&&good){
+            remaining=0;prior=false;
+            return true;
+        }
+        prior=good&&remaining>0;
+        return false;
+    }
+}
+unittest {
+    ReturnLatch s;
+    foreach(i;0..2){
+        assert(!s.update(true,1));
+        foreach(j;0..5)assert(!s.update(false,0));
+        assert(!s.update(true,.2));
+        assert(!s.update(true,.8));
+        assert(s.update(true,.9));
+        assert(!s.update(true,.9));
+    }
+}

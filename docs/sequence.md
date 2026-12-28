@@ -159,3 +159,10 @@ assert(restored == doc);
 - sequence.trustedCorrection(current, proposed, confidence, floor) は動体境界で directionalDepth の出力を現在値へ戻す強さを調整する。floor 以下は現在値、信頼度1で提案値をそのまま使う。
 - keying.separateGlass は位置合わせ済み線形RGBから共通の透過率と色別の加算光を推定する。robustGlass の transmission を localReflection に画素ごとに渡すと細い反射を残せる。GlassLayer.composite に屈折位置での新背景色を渡す。背景の濃淡差が乏しいと分離できず、旧背景も残り得る。
 - memory.retryReturn(seen, scores, threshold, both) は2連続可視の確認フレーム番号を窓先頭からの相対値で返す。未確定は−1。既定は先頭だけ相関を要求し、both=true で両方に要求する。保留中は遮蔽前の基準パッチを維持して窓を延ばす。
+
+## フレーム間引きと連続追跡
+
+- memory.sparseTrackSample(packed, points, point, frames, step, t, futureTie) の入力は時刻、点、x/y/可視の順。0から step ごとにサンプルし末尾も必ず含める。座標は線形補間、可視は最近傍。同距離では既定で過去、true で未来を使う。オフライン向け。
+- sequence.dampReversal はワープ済みの前回生深度と処理履歴との差を使い、平坦部の小さな揺り戻しを減衰する。呼び出し側で不確かなワープを除外する。
+- keying.glassWindow(x,y) は8×8のブロック内画素に対する三角窓。重なった合成結果を重み付き加算し、重みの合計で割る。4画素間隔では内部で重みの総和が1になる。
+- memory.ReturnLatch を点ごとに保持して update(visible, evidence) を毎フレーム呼ぶ。既定は5フレーム以上の不可視後、6フレーム以内に2回連続で相関0.55以上かつ可視なら一度だけ true。遮蔽前の特徴は判定窓内で固定し、対象を変えたら状態も初期化する。

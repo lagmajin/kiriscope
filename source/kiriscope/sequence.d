@@ -804,3 +804,17 @@ unittest {
     assert(trustedCorrection(.5f,.51f,.6f)==.5f);
     assert(trustedCorrection(.5f,.51f,1)==.51f);
 }
+
+/// Dampen small reversals on aligned flat regions. The caller rejects unreliable warps.
+float dampReversal(float current,float previousRaw,float history,float filtered,float width,float gain=.5f){
+    import std.math : abs;
+    enforce(gain>=0&&gain<=1,"Invalid stabilization gain");
+    if(width>=.08f||abs(current-history)>.02f||abs(current-previousRaw)>.02f||
+       (current-previousRaw)*(previousRaw-history)>=0)return filtered;
+    return filtered+gain*(history-filtered);
+}
+unittest {
+    assert(dampReversal(.50f,.51f,.505f,.50f,0)>.50f);
+    assert(dampReversal(.52f,.51f,.505f,.52f,0)==.52f);
+    assert(dampReversal(.50f,.51f,.505f,.50f,.1f)==.50f);
+}

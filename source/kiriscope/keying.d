@@ -569,3 +569,14 @@ unittest {
     assert(robustGlass(o,b).transmission==.5f);
     assert(localReflection(.5f,o[0],b[0]).reflection[0]==1);
 }
+
+/// Separable triangular window, pixel centers in an 8 by 8 block.
+float glassWindow(int x,int y){
+    import std.algorithm : min;
+    enforce(x>=0&&x<8&&y>=0&&y<8,"Invalid block coordinate");
+    return (min(x,7-x)+.5f)*(min(y,7-y)+.5f)/16;
+}
+unittest {
+    foreach(x;0..4)foreach(y;0..4)
+        assert(glassWindow(x,y)+glassWindow(x+4,y)+glassWindow(x,y+4)+glassWindow(x+4,y+4)==1);
+}
