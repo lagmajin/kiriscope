@@ -244,3 +244,97 @@ unittest {
     assert(envelopeOpacity([.5f,.5f,0],colors)==0);
     assert(envelopeOpacity([.5f,.5f,1],colors)==1);
 }
+
+/// Half-resolution RGB8 level with rounded 2x2 box averages.
+ubyte[] halfRGB(const(ubyte)[] rgb,int width){
+    enforce(width>=2&&width%2==0&&rgb.length&&rgb.length<=int.max&&rgb.length%(6L*width)==0,"Expected even dimensions");
+    auto level=new ubyte[rgb.length/4];
+    foreach(i,ref v;level){
+        auto p=i/3;
+        auto j=6*(p/(width/2)*width+p%(width/2))+i%3;
+        v=cast(ubyte)((rgb[j]+rgb[j+3]+rgb[j+3*width]+rgb[j+3*width+3]+2)/4);
+    }
+    return level;
+}
+unittest {
+    ubyte[] data=[0,1,2,2,3,4,4,5,6,6,7,8];
+    assert(halfRGB(data,2)==[3,4,5]);
+}
+
+/// Compare candidate offsets at native resolution, including unsampled pixels.
+FractionalOffset chooseOffset(const(ubyte)[] current,const(ubyte)[] reference,int width,
+    int x,int y,int w,int h,const(FractionalOffset)[] candidates){
+    import std.math : abs;
+    enforce(candidates.length&&width>0&&current.length==reference.length&&current.length<=int.max&&
+        current.length%(3L*width)==0&&x>=0&&y>=0&&w>0&&h>0&&long(x)+w<=width&&
+        long(y)+h<=current.length/(3L*width),"Invalid offset comparison");
+    double best=double.max;
+    FractionalOffset result;
+    foreach(d;candidates){
+        double cost=0;
+        foreach(v;y..y+h)foreach(u;x..x+w)foreach(c;0..3)
+            cost+=abs(current[3*(v*width+u)+c]-samplePlane(reference,width,u+d.x,v+d.y,3,c));
+        if(cost<best){best=cost;result=d;}
+    }
+    return result;
+}
+unittest {
+    ubyte[] a=[0,0,0,255,255,255];
+    assert(chooseOffset(a,a,2,0,0,1,1,[FractionalOffset(1,0),FractionalOffset(0,0)]).x==0);
+}
+
+/// Separable Catmull-Rom, clamped to the central four pixels to limit overshoot.
+KeyRGB cubicPlate(const(ubyte)[] plate,int width,float x,float y){
+    import std.math : isFinite;
+    enforce(width>0&&plate.length&&plate.length<=int.max&&plate.length%(3L*width)==0&&
+        isFinite(x)&&isFinite(y),"Invalid RGB plate");
+    int height=cast(int)plate.length/width/3;
+    x=clamp(x,0f,float(width-1));y=clamp(y,0f,float(height-1));
+    int u=cast(int)x,v=cast(int)y;
+    static float cubic(float[4] p,float t){
+        return p[1]+.5f*t*((p[2]-p[0])+t*((2*p[0]-5*p[1]+4*p[2]-p[3])+
+            t*(3*(p[1]-p[2])+p[3]-p[0])));
+    }
+    KeyRGB result;
+    foreach(c;0..3){
+        float[4] rows;
+        float lo=255,hi=0;
+        foreach(j;0..4){
+            float[4] line;
+            foreach(i;0..4){
+                int idx=clamp(v+j-1,0,height-1)*width+clamp(u+i-1,0,width-1);
+                line[i]=plate[3*idx+c];
+                if(i>=1&&i<=2&&j>=1&&j<=2){lo=min(lo,line[i]);hi=max(hi,line[i]);}
+            }
+            rows[j]=cubic(line,x-u);
+        }
+        result[c]=clamp(cubic(rows,y-v),lo,hi)/255f;
+    }
+    return result;
+}
+unittest {
+    ubyte[] rgb=[0,255,0,255,0,255];
+    assert(cubicPlate(rgb,2,.5f,0)==[.5f,.5f,.5f]);
+    assert(cubicPlate(rgb,2,1,0)==[1f,0f,1f]);
+}
+
+/// Refine an 8x8 RGB block from precomputed half levels, optionally comparing a local match.
+FractionalOffset pyramidOffset(const(ubyte)[] img,const(ubyte)[] reference,
+    const(ubyte)[] small,const(ubyte)[] previous,int width,int x,int y,bool compareLocal=true){
+    enforce(width>=24&&width%2==0&&x%2==0&&y%2==0&&
+        img.length==reference.length&&img.length%4==0&&small.length==img.length/4,
+        "Invalid pyramid");
+    auto seed=matchPlate(small,previous,width/2,x/2,y/2,4,4,4);
+    auto fine=FractionalOffset(seed.x*2,seed.y*2);
+    foreach(step;[1f,.5f,.25f])fine=refinePlate(img,reference,width,x,y,8,8,fine,step);
+    if(!compareLocal)return fine;
+    auto local=matchPlate(img,reference,width,x,y,8,8,4,2);
+    auto half=halfPlate(img,reference,width,x,y,8,8,local);
+    FractionalOffset[2] candidates=[refinePlate(img,reference,width,x,y,8,8,half,.25f),fine];
+    return chooseOffset(img,reference,width,x,y,8,8,candidates[]);
+}
+unittest {
+    ubyte[24*24*3] img;
+    auto level=halfRGB(img[],24);
+    assert(pyramidOffset(img[],img[],level,level,24,8,8)==FractionalOffset(0,0));
+}

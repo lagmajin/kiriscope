@@ -568,6 +568,11 @@ unittest {
 /// Empirical probability of unchanged foreground membership after warping.
 struct HistoryModel {
     private uint[64] total,stable;
+    /// Pool observations before applying the prior.
+    void merge(ref const HistoryModel other){
+        foreach(i;0..64)enforce(other.total[i]<=uint.max-total[i],"History overflow");
+        foreach(i;0..64){total[i]+=other.total[i];stable[i]+=other.stable[i];}
+    }
     private static int bin(float residual,float mismatch,int luma){
         import std.algorithm : min;
         import std.math : abs;
@@ -586,7 +591,9 @@ struct HistoryModel {
 unittest {
     HistoryModel m;
     assert(m.confidence(0,0,0)==.5f);
-    m.observe(0,0,0,true);
+    HistoryModel source;
+    source.observe(0,0,0,true);
+    m.merge(source);
     assert(m.confidence(0,0,0)>.5f&&m.confidence(.05f,0,0)==.5f);
 }
 
@@ -598,4 +605,22 @@ double gapScore(double local,double semantic,int gap,int limit=5){
 unittest {
     assert(gapScore(.8,.4,5)==.8);
     assert(gapScore(.8,.4,4)<.7);
+}
+
+
+/// Reduce semantic weight as the gap grows or DINO views disagree.
+double adaptiveReid(double local,double center,double cls,double globalScore,int gap,
+                    bool useAge=true,bool useAgreement=true){
+    import std.math : abs;
+    enforce(gap>=0,"Invalid gap");
+    foreach(s;[local,center,cls,globalScore])enforce(s>=-1&&s<=1,"Invalid similarity");
+    double weight=.5;
+    if(useAge)weight/=1+gap/5.;
+    if(useAgreement)weight/=1+5*(abs(center-cls)+abs(center-globalScore));
+    return local+weight*(center-local);
+}
+unittest {
+    assert(adaptiveReid(.25,.75,.75,.75,0)==.5);
+    assert(adaptiveReid(.25,.75,.75,.75,5)<.5);
+    assert(adaptiveReid(.25,.75,.1,.75,0)<.5);
 }
