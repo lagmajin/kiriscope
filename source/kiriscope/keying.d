@@ -771,3 +771,28 @@ unittest {
     assert(multiscaleEdge(1,3)&&multiscaleEdge(2,2));
     assert(!multiscaleEdge(1,2)&&!multiscaleEdge(3,1)&&!multiscaleEdge(0,4));
 }
+
+/// Refit both offsets against today's plate before carrying forward an old offset.
+RefractedBlock glassHistory(RefractedBlock current,RefractedBlock prior,float errorNow,float errorOld,
+                            float weight=.6f){
+    import std.math : abs;
+    enforce(errorNow>=0&&errorOld>=0&&weight>=0&&weight<=1,"Invalid glass history");
+    if(errorOld>errorNow+.002f)return current;
+    if(abs(prior.transmission-current.transmission)<.12f)
+        prior.transmission=weight*prior.transmission+(1-weight)*current.transmission;
+    return prior;
+}
+unittest {
+    auto a=RefractedBlock(2,0,.5f),b=RefractedBlock(-2,0,.55f);
+    assert(glassHistory(a,b,.01f,.1f)==a);
+    assert(glassHistory(a,b,.02f,.01f).dx== -2);
+}
+
+/// Combine per-scale contour votes without requiring a perfect center at two scales.
+bool recoverEdge(int center,int nearby,int combined,int minimum=4){
+    enforce(center>=0&&center<=3&&nearby>=0&&combined>=0&&minimum>0,"Invalid evidence");
+    return center>0&&(center>=2||nearby>=3||combined>=minimum);
+}
+unittest {
+    assert(recoverEdge(1,2,4)&&!recoverEdge(1,2,3)&&!recoverEdge(0,4,9));
+}

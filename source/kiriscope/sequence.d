@@ -942,3 +942,91 @@ unittest {
     auto p=cameraStep(a,a,32);
     assert(!p.cut&&p.dx==0&&p.dy==0);
 }
+
+/// Map output pixel coordinates to a previous frame about the image center.
+struct CameraSimilarity {
+    double angle=0,scale=1,dx=0,dy=0;
+    double[2] sample(double x,double y,int w,int h) const {
+        import std.math : sin,cos;
+        double a=scale*cos(angle),b=scale*sin(angle);
+        double u=x-w*.5,v=y-h*.5;
+        return [a*u-b*v+dx+w*.5,b*u+a*v+dy+h*.5];
+    }
+}
+CameraSimilarity fitCamera(const(ubyte)[] prev,const(ubyte)[] cur,int w){
+    import std.math : round,cos,sin,abs,PI;
+    enforce(w>=64&&cur.length==prev.length&&cur.length<int.max&&cur.length%w==0&&cur.length/w>=64,"Invalid camera frames");
+    int h=cast(int)cur.length/w;
+    CameraSimilarity best;
+    double cost=double.max;
+    foreach(pass;0..3){
+        auto center=best;
+        int span=pass==0?2:1;
+        double step=[1.,.5,.25][pass];
+        foreach(r;-span..span+1)foreach(z;-span..span+1)foreach(i;-span..span+1)foreach(j;-span..span+1){
+            auto p=CameraSimilarity(center.angle+r*step*PI/90,center.scale+.03*z*step,
+                                    center.dx+4*i*step,center.dy+4*j*step);
+            double a=p.scale*cos(p.angle),b=p.scale*sin(p.angle);
+            long sum,count;
+            for(int y=12;y<h-12;y+=9)for(int x=12;x<w-12;x+=9){
+                double u=x-w*.5,v=y-h*.5;
+                int px=cast(int)round(a*u-b*v+p.dx+w*.5),py=cast(int)round(b*u+a*v+p.dy+h*.5);
+                if(px>=0&&px<w&&py>=0&&py<h){
+                    sum+=min(abs(int(cur[y*w+x])-prev[py*w+px]),40);++count;
+                }
+            }
+            double error=double(sum)/count+.001*(abs(p.dx)+abs(p.dy)+abs(p.angle)+abs(p.scale-1));
+            if(error<cost){cost=error;best=p;}
+        }
+    }
+    return best;
+}
+
+/// Sustained changes of mean and contrast for ramps to or from black.
+struct FadeState {
+    private double priorMean=0,priorSpread=0;
+    private int streak,sign;
+    private bool ready;
+    bool update(const(ubyte)[] frame){
+        import std.math : sqrt,abs;
+        enforce(frame.length>0,"Empty frame");
+        double sum=0,sq=0;
+        foreach(v;frame){sum+=v;sq+=double(v)*v;}
+        double mean=sum/frame.length,spread=sqrt(max(0.,sq/frame.length-mean*mean));
+        double d=mean-priorMean;
+        int dir=d>0?1:-1;
+        bool candidate=ready&&abs(d)>2&&abs(d)<32&&abs(spread-priorSpread)>.6;
+        streak=candidate?(dir==sign?min(100,streak+1):1):0;
+        sign=dir;priorMean=mean;priorSpread=spread;ready=true;
+        return streak>=3;
+    }
+}
+unittest {
+    FadeState f;
+    assert(!f.update([0,200])&&!f.update([0,180])&&!f.update([0,160]));
+    assert(f.update([0,140])&&!f.update([0,140]));
+}
+
+/// Repeated aligned changes of similar amplitude indicate a linear dissolve.
+struct DissolveState {
+    private short[] delta;
+    private int run;
+    bool update(const(ubyte)[] previous,const(ubyte)[] current){
+        import std.math : abs;
+        enforce(previous.length&&previous.length==current.length,"Invalid dissolve pair");
+        if(delta.length!=current.length){delta=new short[current.length];run=0;}
+        long energy,error;
+        foreach(i,v;current){
+            int d=int(v)-previous[i];
+            energy+=abs(d);error+=abs(d-delta[i]);delta[i]=cast(short)d;
+        }
+        run=energy>current.length*2&&error<energy*.35?min(100,run+1):0;
+        return run>=2;
+    }
+}
+unittest {
+    DissolveState d;
+    assert(!d.update([10,40],[20,30]));
+    assert(!d.update([20,30],[30,20]));
+    assert(d.update([30,20],[40,10]));
+}

@@ -651,3 +651,39 @@ int[] gatherPairs(const(int)[] ids){
     return pairs;
 }
 unittest {assert(gatherPairs([0,2,3])==[0,1,0,1,1,2,2,2]);}
+
+/// Hide tiny fragments and require two consecutive masks after disappearance.
+struct MaskContinuity {
+    private size_t reference;
+    private bool absent;
+    private int confirmations;
+    bool accept(size_t area){
+        if(!reference&&area){reference=area;return true;}
+        if(!area||area<reference*.05){
+            absent=true;confirmations=0;return false;
+        }
+        if(absent&&++confirmations<2)return false;
+        absent=false;confirmations=0;
+        reference=cast(size_t)(.8*reference+.2*area);
+        return true;
+    }
+}
+unittest {
+    MaskContinuity s;
+    assert(s.accept(100)&&!s.accept(2)&&!s.accept(90)&&s.accept(92));
+}
+
+/// Plan one-clip lookahead. A slot is reusable only after its previous inference has finished.
+struct DecodeJob {int clip,slot,submitAfter;}
+DecodeJob[] decodeQueue(int clips,bool overlap){
+    enforce(clips>=0,"Invalid clip count");
+    auto jobs=new DecodeJob[clips];
+    int slots=overlap?2:1;
+    foreach(i,ref job;jobs)job=DecodeJob(cast(int)i,cast(int)i%slots,max(-1,cast(int)i-slots));
+    return jobs;
+}
+unittest {
+    auto jobs=decodeQueue(4,true);
+    assert(jobs[1].submitAfter== -1&&jobs[2].submitAfter==0&&jobs[2].slot==0);
+    assert(decodeQueue(3,false)[2].submitAfter==1);
+}

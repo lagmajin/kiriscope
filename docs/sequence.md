@@ -194,3 +194,10 @@ assert(restored == doc);
 - sequence.cameraStep(prev, now, width) はグレー画像間の平行移動を推定する。現在の座標に dx と dy を加えた位置から前回履歴を読む。範囲外と cut=true の場合は現在値で初期化する。回転・ズームは扱わない。
 - keying.contrastOffset の size は8、12、16。中心を揃えて変位を比較する。scaleConsensus は粗い2段が一致するときにその変位、それ以外は細かい段を採る。multiscaleEdge は中心を支持するスケール数と、いずれかが支持した格子に対する bentSupport の票数から境界を判定する。
 - keying.boxSupport はフローでワープした前景マスクと人物検出枠のIoUに検出信頼度を加味する。マスクは0が背景、非0が前景。右下端は範囲外。初回は空マスクを渡すと検出信頼度がそのまま返る。
+
+## デコード先読み・回転ズーム・映像メモリ
+
+- memory.decodeQueue(clips, true) は2スロットの先読み計画を返す。submitAfter が−1なら開始時に投入し、他は指定クリップの推論が完了してから同じスロットを再利用する。デコーダとCUDAストリームの同期は呼び出し側で行う。false は逐次実行。
+- sequence.fitCamera(prev, cur, w) はグレー画像で中心回りの回転、倍率、平行移動を粗密探索する。CameraSimilarity.sample は現在座標から前回の参照座標を返す。angle はラジアン。範囲外を除き、カットやフェードで履歴を破棄する。FadeState.update は平均と標準偏差の連続変化、DissolveState.update は前後の画素差の一致を検出する。ショット間で状態を初期化する。
+- keying.recoverEdge は中心のスケール票、周辺の支持行数、スケール別の支持行数合計を入力する。glassHistory には現フレームでそれぞれ再推定した新旧の屈折候補と検証誤差を渡す。被写体が変わるときは旧候補を捨てる。
+- memory.MaskContinuity.accept はマスク面積が移動平均の5%を下回った後に2枚連続の復帰を要求する任意の表示判定。モデルの記憶には戻さない。小さくなった対象や一瞬の再出現を保留する場合がある。
