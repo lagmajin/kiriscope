@@ -764,3 +764,28 @@ unittest{
     byte[] a=[1,0,0,1],b=[0,1,1,0];
     assert(assignMasks(a,b,2)==[1,0]);
 }
+/// Reusable encoded frames and fresh frames for a padded online window.
+int[2] featureSpan(int start,int end,int cachedEnd){
+    enforce(start>=0&&start<=cachedEnd&&cachedEnd<end);
+    return [cachedEnd-start,end-cachedEnd];
+}
+unittest{
+    assert(featureSpan(0,16,4)==[4,12]);
+    assert(featureSpan(8,21,16)==[8,5]);
+}
+/// Preserve the last usable ID reference while every mask is absent.
+bool retainMaskReference(const(byte)[] masks,int count,int minPixels){
+    enforce(count>0&&minPixels>0&&masks.length%count==0);
+    auto n=masks.length/count;
+    foreach(j;0..count){
+        int area;
+        foreach(v;masks[j*n..j*n+n])if(v>0&&++area>=minPixels)return false;
+    }
+    return true;
+}
+unittest{
+    byte[] m=[0,0,0,0];
+    assert(retainMaskReference(m,2,1));
+    m[3]=1;
+    assert(!retainMaskReference(m,2,1));
+}

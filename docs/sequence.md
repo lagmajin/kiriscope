@@ -217,3 +217,11 @@ assert(restored == doc);
 * keying.fitGlassPatch estimates transmission and reflection on the same checkerboard as fitRefraction with evenGrid disabled. Test on the complementary pixels before enabling on a new material.
 * memory.assignMasks matches 1–8 signed logit planes by maximum total IoU. A fixed object count is required. Enumeration is factorial. Reject ambiguous or absent detections upstream since this always assigns all slots.
 * keying.steadyStrandDetail expects a per-pixel history initialized to first-frame alpha minus the lower bound. Supply current and previous observed RGB in [0,1]. Reset at cuts. steadyStrand can smooth the full matte at the cost of greater motion lag.
+
+## Reuse and recovery
+
+* memory.featureSpan returns the cached suffix length and new encoder input length. Retain only real frame features, pad after independent per-frame encoding, and reset at clip boundaries. Reusing features is unsafe with temporal encoders.
+* sequence.parallaxMatch(..., true) starts from the center cost and prunes rows whose partial cost already exceeds the best. Equal scores retain raster order. All penalties must be nonnegative.
+* keying.preferReflection compares two fitted layers on separate validation samples. A relative improvement greater than 5% enables the additive term. Reserve independent test pixels for evaluation.
+* memory.retainMaskReference signals that all planes fall below a minimum positive area. Skip reference updates until masks return. This does not handle partial disappearance or scene changes.
+* keying.strandSource returns a previous matte index from a 3×3 SAD search within ±2 pixels. Read previous RGB and alpha history at this index and write to a separate current buffer. Check ROI validity separately.

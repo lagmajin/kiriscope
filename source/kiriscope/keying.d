@@ -883,3 +883,41 @@ unittest{
     assert(steadyStrandDetail(.9f,.9f,history,p,p)>.9f);
     assert(steadyStrandDetail(1f,1f,history,p,p)==1);
 }
+/// Choose an additive reflection term using separate validation pixels.
+bool preferReflection(GlassLayer simple,GlassLayer rich,const(KeyRGB)[] obs,const(KeyRGB)[] plate){
+    import std.math : abs;
+    enforce(obs.length>0&&obs.length==plate.length);
+    double plain=0,full=0;
+    foreach(i,p;plate){
+        auto a=simple.composite(p),b=rich.composite(p);
+        foreach(c;0..3){
+            plain+=abs(a[c]-obs[i][c]);
+            full+=abs(b[c]-obs[i][c]);
+        }
+    }
+    return full<plain*.95;
+}
+unittest{
+    KeyRGB[1] b=[[0f,0f,0f]],a=[[.1f,.1f,.1f]];
+    auto l=GlassLayer(1,b[0]),r=GlassLayer(1,a[0]);
+    assert(preferReflection(l,r,a,b)&&!preferReflection(l,r,b,b));
+}
+/// Return the previous pixel minimizing 3x3 matte SAD plus displacement.
+int strandSource(const(ubyte)[] prev,const(ubyte)[] cur,int w,int i){
+    import std.math : abs;
+    enforce(w>=7&&prev.length==cur.length&&cur.length%w==0&&cur.length<int.max&&i>=0&&i<cur.length);
+    if(i%w<3||i%w>=w-3||i/w<3||i/w>=cur.length/w-3)return i;
+    int best=i,score=int.max;
+    foreach(y;-2..3)foreach(x;-2..3){
+        int q=i+y*w+x,e=8*(abs(x)+abs(y));
+        foreach(b;-1..2)foreach(a;-1..2)
+            e+=abs(int(cur[i+b*w+a])-prev[q+b*w+a]);
+        if(e<score){score=e;best=q;}
+    }
+    return best;
+}
+unittest{
+    ubyte[100] a,b;
+    a[54]=255;b[55]=255;
+    assert(strandSource(a,b,10,55)==54);
+}
