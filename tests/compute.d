@@ -17,6 +17,22 @@ void main(string[] args) {
         int[4][] rows=[[10,10,10,10],[1,1,5,5]];
         ctx.parallax(a,b,21,rows);
         assert(rows[0]==[10,10,12,10]&&rows[1]==[1,1,5,5]);
+        foreach(width;[15,19,32,65]){
+            int height=width+2;
+            auto prev=new ubyte[width*height],cur=prev.dup;
+            foreach(i,ref pixel;prev)pixel=cast(ubyte)(i*17+i/width*41+i*i);
+            foreach(i,ref pixel;cur)pixel=cast(ubyte)(i*53+i/width*29);
+            int[4][] queries;
+            foreach(y;0..height)foreach(x;0..width)queries~=[x,y,x,y];
+            auto expected=queries.dup;
+            foreach(ref row;expected){
+                import kiriscope.sequence : parallaxMatch;
+                auto result=parallaxMatch(prev,cur,width,row[0],row[1],row[2],row[3]);
+                row[2]=result[0];row[3]=result[1];
+            }
+            ctx.parallax(prev,cur,width,queries);
+            assert(queries==expected);
+        }
         ctx.trim();
     }
     foreach (channels; [1u, 3u]) foreach (width; [1u,17u,256u]) {

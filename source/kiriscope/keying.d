@@ -1011,3 +1011,34 @@ unittest{
     assert(chooseStrand(0,4,.01f)==StrandMode.detail);
     assert(chooseStrand(1,50,0)==StrandMode.current);
 }
+/// Smooth only nearby rim estimates. Reset on large changes or a weak fit.
+GlassRim steadyRim(GlassRim now,GlassRim past,int w){
+    import std.math : abs;
+    enforce(w>0);
+    if(!(now.score>=10&&past.score>=10))return now;
+    foreach(x;[0,w/2,w-1])if(abs(now.edge(x,w)-past.edge(x,w))>w*.025f)return now;
+    return GlassRim(past.center*.8f+now.center*.2f,past.top*.8f+now.top*.2f,
+        past.curve*.8f+now.curve*.2f,now.score);
+}
+unittest{
+    auto a=GlassRim(100,40,60,20),b=GlassRim(100,42,60,20);
+    assert(steadyRim(b,a,200).top<41);
+    b.top=70;
+    assert(steadyRim(b,a,200).top==70);
+}
+/// Use full-alpha history only for unstable low-opacity pixels with stable color.
+float selectStrandHistory(float detail,float previousAlpha,KeyRGB pixel,KeyRGB previous,
+                           float confidence,float lower){
+    import std.math : abs;
+    import std.algorithm : clamp;
+    float difference=0;
+    foreach(c;0..3)difference+=abs(pixel[c]-previous[c]);
+    if(confidence>.25f||difference>=.025f||detail>.45f||abs(detail-previousAlpha)>.08f)return detail;
+    float full=steadyStrand(detail,previousAlpha,pixel,previous);
+    return clamp(.5f*(detail+full),lower*.95f,1f);
+}
+unittest{
+    KeyRGB a=[0f,0f,0f];
+    assert(selectStrandHistory(.1f,.05f,a,a,0,.1f)<.1f);
+    assert(selectStrandHistory(.1f,.05f,a,a,1,.1f)==.1f);
+}

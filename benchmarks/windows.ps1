@@ -12,7 +12,7 @@ function Build-KiriTest($program,$src,$extra=@()){
     if($LASTEXITCODE){throw "$program build failed"}
 }
 Build-KiriTest test-track tests/tracking.d
-Build-KiriTest test-compute tests/compute.d
+Build-KiriTest test-compute tests/compute.d @("source/kiriscope/sequence.d")
 Build-KiriTest effects benchmarks/effects.d
 Build-KiriTest test-video tests/video.d
 ./build/test-video.exe build/kiri_cuda.dll

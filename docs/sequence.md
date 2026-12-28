@@ -241,3 +241,9 @@ assert(restored == doc);
 * keying.detectGlassRim estimates a dark upper rim on interleaved RGB8 via a quadratic curve. The model assumes one wide glass with a contrasting rim. Inspect score and reject weak fits. It does not segment arbitrary transparent objects.
 * memory.reidentify matches up to eight gallery descriptors to any number of detections. Maximize summed cosine above threshold using a subset dynamic program. A returned -1 indicates no assigned detection. Descriptor dimensions and preprocessing must agree.
 * keying.chooseStrand selects current, detail-only, aligned detail or full-alpha smoothing from bidirectional confidence, absolute 8-bit matte change and summed normalized RGB change. Keep independent previous-frame buffers. The two policies are experimental.
+
+### Additional checks and temporal selection
+
+Both GLSL and HLSL use the same parallax workgroup implementation. The compute test also checks every pixel of four small rectangular frames against the CPU reference, including odd widths and border queries.
+
+For a stationary shot, steadyRim smooths the fitted upper rim when both scores are strong and the edge locations are close. Reinitialize the history on cuts. The parameters describe the vertex and curvature, so moving vertices may introduce geometric bias. selectStrandHistory optionally blends full-alpha history into weakly opaque areas with stable color and little motion evidence. Its floor is 95% of the lower bound. Keep it optional when boundary error matters more than temporal stability.
