@@ -82,3 +82,10 @@ assert(restored == doc);
 - matchPlate(current, reference, width, x, y, w, h, radius, step) は同寸の密なRGB8画像を受け取り、現在の矩形に対する参照画像の整数変位を返す。参照位置は現在位置に戻り値を加算する。矩形の四方に radius 分の余白が必要。step は矩形内の標本間隔。RGB絶対差の和が同じなら移動量の小さい方を優先する。平坦部、回転、大きな前景に注意。キーの履歴には参照位置のRGBと処理済みαを stableKey に渡す。
 - balancedDepth(current, history, localRange, cutoff) は深度境界での履歴棄却しきい値を選択できる。正規化深度、位置合わせ済み履歴、3×3の最大最小差を使用。既定値0.016は実験値。呼び出し側で不整合な履歴を除外する。
 - cropConsensus(local, portrait, square, weight) は局所特徴と、縦長・正方形の2領域の類似度平均を混合する。既定の領域平均の重みは0.25。モデルの推論と採用しきい値の調整は呼び出し側で行う。
+
+## 小数座標、回転、特徴の集約
+
+- halfPlate は matchPlate の整数変位の周囲9候補を0.5画素刻みで比較する。ブロック内の標本間隔は2画素。samplePlane は境界を端に固定する双線形補間で、密な単一平面または stride と channel を指定したRGBなどに使う。参照画像と履歴を同じ座標で読む。データは有限値で初期化する。
+- PlateTransform.make(角度, 倍率) は画像中心を固定し、現在から背景への座標を map で求める。度単位で画像の下方向を正のYとする。registerPlate はRGB8画像間の絶対差が最小の候補番号を返す。候補の中心と刻みを更新して再探索できる。並進は別途扱う。
+- confidentDepth は正規化した現在と履歴の深度、近傍幅、フロー往復誤差（画素）、8ビット輝度差の絶対値を受け取る。境界のみで使用し、平坦部では balancedDepth を継続する。信頼度は位置合わせの目安。
+- centerTokens(tokens, side, span) は先頭の分類トークンを除いた行優先の正方形グリッドから中心の span×span を平均する。各点のチャンネルは連続配置。例として16×16から中央4×4を採り descriptorCosine に渡す。

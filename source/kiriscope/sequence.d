@@ -534,3 +534,33 @@ double cropConsensus(double local,double portrait,double square,double weight=.2
 unittest {
     assert(cropConsensus(1,.25,.75)==.875);
 }
+
+/// Confidence from forward/backward mismatch in pixels and 8-bit luma error.
+float confidentDepth(float current,float history,float localRange,float mismatch,float luma){
+    import std.algorithm : clamp;
+    float trust=clamp(1-mismatch/1.5f,0f,1f)*clamp(1-luma/16f,0f,1f);
+    float filtered=balancedDepth(current,history,localRange,.01f+.012f*trust);
+    return current+trust*(filtered-current);
+}
+unittest {
+    assert(confidentDepth(.5f,.51f,.1f,0,0)>.5f);
+    assert(confidentDepth(.5f,.51f,.1f,1.5f,0)==.5f);
+}
+
+/// Average the center square of a row-major token grid without a CLS token.
+float[] centerTokens(const(float)[] tokens,int side,int span){
+    enforce(side>0&&span>0&&span<=side&&(side-span)%2==0&&tokens.length>0&&
+        tokens.length%(long(side)*side)==0,"Invalid token grid");
+    auto channels=tokens.length/side/side;
+    auto mean=new float[channels];mean[]=0;
+    int start=(side-span)/2;
+    foreach(y;start..start+span)foreach(x;start..start+span)
+        foreach(c,ref v;mean)v+=tokens[(size_t(y)*side+x)*channels+c];
+    foreach(ref v;mean)v/=float(span)*span;
+    return mean;
+}
+unittest {
+    float[] tokens=[1,2,3,4,5,6,7,8,9];
+    assert(centerTokens(tokens,3,1)==[5f]);
+    assert(centerTokens(tokens,3,3)==[5f]);
+}

@@ -140,3 +140,82 @@ unittest {
     a[36]=255;b[39]=255;
     assert(matchPlate(a,b,5,1,1,3,3,1)==PlateOffset(1,0));
 }
+
+/// Bilinear sample in pixel coordinates, clamped at the image border.
+float samplePlane(T)(const(T)[] data,int width,float x,float y,int stride=1,int channel=0){
+    enforce(width>0&&stride>0&&channel>=0&&channel<stride&&data.length&&data.length<=int.max&&
+        data.length%(long(width)*stride)==0&&x==x&&y==y,"Invalid raster");
+    int height=cast(int)data.length/width/stride;
+    x=clamp(x,0f,float(width-1));y=clamp(y,0f,float(height-1));
+    int u=cast(int)x,v=cast(int)y;
+    int i=(v*width+u)*stride+channel,j=i+(v+1<height?width*stride:0);
+    int s=u+1<width?stride:0;
+    float a=x-u,b=y-v;
+    return (1-b)*((1-a)*data[i]+a*data[i+s])+b*((1-a)*data[j]+a*data[j+s]);
+}
+
+struct FractionalOffset {float x,y;}
+/// Refine an integer match on a half-pixel lattice.
+FractionalOffset halfPlate(const(ubyte)[] current,const(ubyte)[] reference,int width,
+    int x,int y,int w,int h,PlateOffset seed){
+    import std.math : abs;
+    enforce(width>0&&current.length==reference.length&&current.length<=int.max&&
+        current.length%(3L*width)==0&&x>=0&&y>=0&&w>0&&h>0&&long(x)+w<=width&&
+        long(y)+h<=current.length/(3L*width),"Invalid block");
+    float best=float.max;
+    auto result=FractionalOffset(seed.x,seed.y);
+    foreach(dy;[0,-1,1])foreach(dx;[0,-1,1]){
+        float a=seed.x+dx*.5f,b=seed.y+dy*.5f,cost=0;
+        for(int v=y;v<y+h;v+=2)for(int u=x;u<x+w;u+=2)
+            foreach(c;0..3)cost+=abs(current[3*(v*width+u)+c]-samplePlane(reference,width,u+a,v+b,3,c));
+        if(cost<best){best=cost;result=FractionalOffset(a,b);}
+    }
+    return result;
+}
+unittest {
+    float[] s=[0,2,4,6];
+    assert(samplePlane(s,2,.5f,.5f)==3);
+    ubyte[48] a,b;
+    foreach(i;0..16){a[i*3]=cast(ubyte)(2*i+1);b[i*3]=cast(ubyte)(2*i);}
+    assert(halfPlate(a,b,4,0,0,3,3,PlateOffset()).x==.5f);
+}
+
+/// Centered similarity, angle in degrees, mapping current coordinates to plate.
+struct PlateTransform {
+    float a=1,b=0;
+    static PlateTransform make(float degrees,float scale){
+        import std.math : sin,cos,PI,isFinite;
+        enforce(scale>0&&isFinite(scale)&&isFinite(degrees),"Invalid transform");
+        auto r=degrees*PI/180;
+        return PlateTransform(cast(float)(scale*cos(r)),cast(float)(scale*sin(r)));
+    }
+    FractionalOffset map(int width,int height,int x,int y)const{
+        float cx=(width-1)*.5f,cy=(height-1)*.5f;
+        return FractionalOffset(cx+a*(x-cx)-b*(y-cy),cy+b*(x-cx)+a*(y-cy));
+    }
+}
+size_t registerPlate(const(ubyte)[] img,const(ubyte)[] plate,int width,
+    const(PlateTransform)[] candidates,int step=12){
+    import std.math : abs;
+    enforce(width>0&&img.length==plate.length&&img.length>0&&img.length<=int.max&&
+        img.length%(3L*width)==0&&candidates.length&&step>0,"Invalid registration");
+    int h=cast(int)img.length/3/width;
+    double minCost=double.max;
+    size_t index;
+    foreach(k,m;candidates){
+        double cost=0;
+        for(long y=0;y<h;y+=step)for(long x=0;x<width;x+=step){
+            auto p=m.map(width,h,cast(int)x,cast(int)y);
+            foreach(c;0..3)cost+=abs(img[(y*width+x)*3+c]-samplePlane(plate,width,p.x,p.y,3,c));
+        }
+        if(cost<minCost){minCost=cost;index=k;}
+    }
+    return index;
+}
+unittest {
+    auto p=PlateTransform.make(90,2).map(7,7,4,3);
+    assert(p.x==3&&p.y==5);
+    ubyte[75] a;
+    a[0]=255;
+    assert(registerPlate(a,a,5,[PlateTransform.make(90,1),PlateTransform()],1)==1);
+}
