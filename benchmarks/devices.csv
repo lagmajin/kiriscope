@@ -1,0 +1,9 @@
+width,height,backend,warm_median_us,max_abs,failed,selected
+640,360,cpu,432.60,0,false,true
+640,360,cuda,654.10,0,false,false
+640,360,vulkan,1003.70,0,false,false
+640,360,directX12,1114.00,0,false,false
+1920,1080,cpu,3987.80,0,false,false
+1920,1080,cuda,2930.00,1,false,false
+1920,1080,vulkan,3226.10,1,false,false
+1920,1080,directX12,2923.30,1,false,true

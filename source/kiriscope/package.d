@@ -2,6 +2,9 @@ module kiriscope;
 
 public import kiriscope.mat;
 public import kiriscope.cpu;
+public import kiriscope.vectorops;
+public import kiriscope.spectral;
+public import kiriscope.features;
 public import kiriscope.imgproc;
 public import kiriscope.geometry;
 public import kiriscope.regions;
@@ -14,6 +17,7 @@ public import kiriscope.maskarchive;
 public import kiriscope.layers;
 public import kiriscope.studio;
 public import kiriscope.studiofx;
+public import kiriscope.stream;
 public import kiriscope.plane;
 
 import std.algorithm : min, max, clamp;
