@@ -24,6 +24,7 @@ struct Request {
     return sobel;
   }
   uint groupsX() const {
+    if(sobel==52)return ((w&65535)+15)/16;
     if(sobel==49||sobel==50)return (w+255)/256;
     if(sobel==47||sobel==48||sobel==51)return (w+15)/16;
     if(sobel==38)return (level&1?w:h)*(1+((level>>2)&0xffff));
@@ -36,7 +37,7 @@ struct Request {
     if(sobel>=33)return 1;
     return sobel>=2&&sobel<17?level:(w+15)/16;
   }
-  uint groupsY() const {return sobel>=32 && sobel!=41 && sobel!=47 && sobel!=48 && sobel!=51?1:(h+15)/16;}
+  uint groupsY() const {return sobel==52?((h&65535)+15)/16:sobel>=32 && sobel!=41 && sobel!=47 && sobel!=48 && sobel!=51?1:(h+15)/16;}
   size_t bytes() const { return size_t(w) * h * 4; }
 };
 
@@ -82,7 +83,7 @@ template <class Device> int invoke(void **state, Request *r) noexcept {
 #endif
 #ifdef KIRI_PATCH_SEARCH
     case 13:
-      if(r->sobel<22 || (r->sobel>43 && (r->sobel<47||r->sobel>51)))throw std::runtime_error("Invalid vision operation");
+      if(r->sobel<22 || (r->sobel>43 && (r->sobel<47||r->sobel>52)))throw std::runtime_error("Invalid vision operation");
       d->dispatch(*a,*b,*r);
       break;
 #endif

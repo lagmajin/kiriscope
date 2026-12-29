@@ -95,8 +95,11 @@ final class PortableVision {
     void frequencySharpen(float sigma){applyGain(sigma,2);}
     void frequencyBand(float lower,float upper){
         enforce(lower>=1e-6f && lower<upper && upper<=1);
-        applyGain(lower,1);
-        applyGain(upper,0);
+        enforce(!closed && fftWidth>0);
+        // Dimensions fit in 16 bits. Pack the second FP32 coefficient in the spare halves.
+        float a=.5f/(lower*lower),b=.5f/(upper*upper);
+        uint bits=*cast(uint*)&a;
+        spectrum.spectrumApply([Step(52,fftWidth|(bits<<16),fftHeight|(bits&0xffff0000u),*cast(uint*)&b)]);
     }
     private void applyGain(float sigma,int mode){
         enforce(sigma>=1e-6f && sigma<=1.0f,"Expected sigma in [1e-6,1]");

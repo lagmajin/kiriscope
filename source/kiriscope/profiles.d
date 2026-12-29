@@ -131,11 +131,14 @@ struct CubeChoice {
 
 // CPU mirror of the four-vertex interpolation used by applyCube.
 private void evaluateCube(const ref ColorCube c,const(float)[] probes,
-                          const(float)[] truth,ref CubeChoice choice,CubeMetric metric){
+                          const(float)[] truth,ref CubeChoice choice,CubeMetric metric,
+                          double meanLimit,double peakLimit,bool prune){
     import std.algorithm : swap,min,max;
     import std.math : abs;
     int n=c.edge;
     double total=0,peak=0;
+    choice.metric=metric;
+    double denominator=metric==CubeMetric.rgb?probes.length:probes.length/3;
     for(size_t p=0;p<probes.length;p+=3){
         int[3] stride=[1,n,n*n];
         float[3] f;
@@ -168,9 +171,15 @@ private void evaluateCube(const ref ColorCube c,const(float)[] probes,
         if(metric!=CubeMetric.rgb){
             auto diff=perceptualError(predicted[],truth[p..p+3],metric);
             total+=diff;peak=max(peak,diff);
+            // Errors are nonnegative. Divide exactly as for the final mean so
+            // equality at the limit is never rejected by a rounded product.
+            if(prune && (peak>peakLimit || total/denominator>meanLimit)){
+                choice.meanError=total/denominator;
+                choice.peakError=peak;
+                return;
+            }
         }
     }
-    choice.metric=metric;
     choice.meanError=total/(metric==CubeMetric.rgb?probes.length:probes.length/3);
     choice.peakError=peak;
 }
@@ -252,7 +261,7 @@ final class ColorProfiles {
     /// Failure returns no cube and the last measured errors.
     CubeChoice selectICC(string src,string dst,double meanLimit,double peakLimit,
                          int maxEdge=129,RenderingIntent intent=RenderingIntent.relative,
-                         const(float)[] sampleRGB=null,CubeMetric metric=CubeMetric.rgb){
+                         const(float)[] sampleRGB=null,CubeMetric metric=CubeMetric.rgb,bool earlyReject=true){
         enforce(isFinite(meanLimit) && meanLimit>=0 && isFinite(peakLimit) && peakLimit>=0);
         enforce(maxEdge>=17 && maxEdge<=129);
         auto probes=new float[8192*3];
@@ -280,11 +289,14 @@ final class ColorProfiles {
                     c=ColorCube.identity(n);
                     icc(c.rgb,src,dst,intent);
                 }
-                evaluateCube(c,probes,truth,result,metric);
+                // Keep full diagnostics for the final candidate on failure.
+                bool prune=earlyReject && (metric==CubeMetric.de00SRGB || metric==CubeMetric.de00DisplayP3)
+                    && (n!=maxEdge || (!adaptive && n!=129));
+                evaluateCube(c,probes,truth,result,metric,meanLimit,peakLimit,prune);
                 if(sampleRGB.length && result.meanError<=meanLimit && result.peakError<=peakLimit){
                     import std.algorithm : max;
                     CubeChoice actual;
-                    evaluateCube(c,sampleRGB,sampleTruth,actual,metric);
+                    evaluateCube(c,sampleRGB,sampleTruth,actual,metric,meanLimit,peakLimit,prune);
                     result.meanError=max(result.meanError,actual.meanError);
                     result.peakError=max(result.peakError,actual.peakError);
                 }

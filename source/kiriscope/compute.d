@@ -1154,6 +1154,15 @@ final class ResidentLK {
         foreach(i;0..host[1])swap(host[6+4*i],host[7+4*i]);
         ready=true;
     }
+    // Before the next advance both pyramids still exist. Keep the last
+    // accepted one as source and roll back any propagated point updates.
+    package void rejectAdvance(const(Point)[] previous){
+        import std.algorithm : swap;
+        check();
+        enforce(ready && previous.length==count);
+        foreach(i;0..host[1])swap(host[6+4*i],host[7+4*i]);
+        resetPoints(previous);
+    }
     void download(FlowResult[] result){
         check();enforce(ready && result.length==count);
         auto data=new float[4*count];

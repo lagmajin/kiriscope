@@ -2,6 +2,8 @@
 
 D言語の画像・動画処理ライブラリです。CPUの画像処理はDで実装し、PNG入出力にはlibpng 1.6を使います。OpenCVは比較用で、本体へのリンクは不要です。
 
+[遮蔽後の追跡復帰・GPU帯域フィルタ・非同期動画・LUT選択の高速化](docs/continuity.md)
+
 [CUDAのORB追跡・帯域通過・動画読み戻し・CIEDE2000](docs/cuda-flow.md)
 
 [常駐周波数フィルタ・ORB追跡・動画メモリ再利用・知覚色差](docs/gpu-graph.md)

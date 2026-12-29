@@ -1,0 +1,10 @@
+clip,method,frames,us_per_frame,seeds,final_correct,final_wrong,final_missing,hidden_slots,false_visible,first_reported,searches,reseeds
+bear,lk,162,697.05,500,109,390,1,10000,8023,7,0,0
+bear,anchor,162,909.68,500,280,3,217,10000,0,92,32,3
+bear,opencv_cuda,162,4426.94,500,342,2,156,10000,0,88,33,4
+backpack,lk,172,600.49,500,7,432,61,10000,8837,5,0,0
+backpack,anchor,172,1048.95,500,150,1,349,10000,0,53,34,2
+backpack,opencv_cuda,172,52057.95,500,157,1,342,10000,0,75,34,2
+paragliding-launch,lk,158,16441.94,500,32,445,23,10000,8577,1,0,0
+paragliding-launch,anchor,158,15677.11,500,168,13,319,10000,0,0,139,1
+paragliding-launch,opencv_cuda,158,29973.44,500,51,3,446,10000,0,0,126,0

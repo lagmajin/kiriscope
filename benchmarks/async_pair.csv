@@ -1,0 +1,5 @@
+backend,us_per_frame,mae,max
+opencv_cuda,1227.68,0,0
+sync,1131.13,0.190429371,1
+queue,746.11,0.190429371,1
+opencv_async,728.46,0,0

@@ -55,6 +55,7 @@ void main(){
     enforce(p.length==q.length && p.length>100);
     {
         import kiriscope.compute : Backend,Context;
+        import kiriscope.anchorflow : CudaAnchorFlow;
         auto ctx=Context.open(Backend.cuda,"build/kiri_cuda.dll");
         scope(exit)ctx.close();
         enforce(gpu.trackOrb(Mat8(64,64),ctx) is null);
@@ -64,6 +65,17 @@ void main(){
         auto next=Mat8(a.width,a.height);
         a.copyTo(next);
         auto results=new FlowResult[t.length];
+        auto anchored=new CudaAnchorFlow(ctx,"build/kiri_accel.dll",a);
+        scope(exit)anchored.close();
+        auto blank=Mat8(a.width,a.height);
+        foreach(i;0..3){
+            anchored.advance(blank,results);
+            foreach(hit;results)enforce(!hit.found);
+        }
+        anchored.advance(next,results);
+        size_t recovered;
+        foreach(j,hit;results)if(hit.found && abs(hit.position.x-p[j].x)<.1 && abs(hit.position.y-p[j].y)<.1)recovered++;
+        enforce(recovered>p.length/2);
         foreach(i;0..2){
             t.advance(next.pixels);
             t.download(results);
@@ -90,5 +102,26 @@ void main(){
     gpu.stageOrb(1,empty);
     gpu.pairOrb();
     enforce(!gpu.readMatches().length);
+    {
+        import std.exception : collectException;
+        foreach(c;[3,4]){
+            auto queue=new CudaVideoQueue("build/kiri_cuda.dll",37,23,c);
+            scope(exit)queue.close();
+            auto frame=new ubyte[37*23*c],dst=frame.dup;
+            enforce(collectException(queue.receive(dst)) !is null);
+            frame[]=200;queue.submit(frame);
+            frame[]=0;queue.submit(frame,128);
+            enforce(queue.pending==2 && collectException(queue.submit(frame)) !is null);
+            if(!queue.receive(dst,false))enforce(queue.receive(dst));
+            foreach(v;dst)enforce(v==200);
+            queue.submit(frame,128,true);
+            queue.receive(dst);
+            foreach(v;dst)enforce(v==100);
+            queue.receive(dst);
+            foreach(v;dst)enforce(v==0);
+            enforce(!queue.pending);
+            queue.submit(frame);
+        }
+    }
     writeln("accelerator passed");
 }

@@ -26,6 +26,17 @@ ConstantBuffer<Params> config : register(b0);
 #include "vision_tiles.hlsli"
 [numthreads(16,16,1)]
 void main(uint3 p : SV_DispatchThreadID, uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
+    if(sobel==52){
+        uint nx=w&65535,ny=h&65535;
+        if(p.x>=nx || p.y>=ny)return;
+        float2 f=float2(min(p.x,nx-p.x),min(p.y,ny-p.y))/float2(nx,ny);
+        float neg=-dot(f,f);
+        float lower=asfloat((w>>16)|(h&0xffff0000u));
+        float gain=(1-exp(neg*lower))*exp(neg*asfloat(level));
+        uint i=p.y*nx+p.x;
+        writeZ(i,readZ(i)*gain);
+        return;
+    }
     if(sobel==47 || sobel==48 || sobel==51){
         if(p.x>=w || p.y>=h)return;
         float2 f=float2(min(p.x,w-p.x),min(p.y,h-p.y))/float2(w,h);

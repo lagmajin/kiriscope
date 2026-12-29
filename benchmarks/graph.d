@@ -66,6 +66,7 @@ void spectrum(){
                 auto g=new PortableVision(b,lib(b));scope(exit)g.close();
                 import std.conv : to;
                 filters(g,b.to!string,w,h,input,gold,mode,log);
+                if(mode==3)filters(g,b.to!string,w,h,input,gold,4,log);
             }
         }
     }

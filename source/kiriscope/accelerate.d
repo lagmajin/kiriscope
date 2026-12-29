@@ -214,3 +214,60 @@ final class CudaVision {
         return matches;
     }
 }
+
+/// Two queued RGB(A)8 frames, one ordered Gaussian/temporal history.
+/// Source storage can be reused immediately. Receive in submission order.
+final class CudaVideoQueue {
+    private alias Open=extern(C) void* function(int,int,int,int,const(float)*);
+    private alias Submit=extern(C) int function(void*,const(ubyte)*,int);
+    private alias Receive=extern(C) int function(void*,ubyte*,int);
+    private alias Release=extern(C) void function(void*);
+    private NativePlugin dll;
+    private Submit send;
+    private Receive take;
+    private Release release;
+    private void* queue;
+    private size_t bytes;
+    private uint count;
+    uint pending() const {return count;}
+    this(string library,int w,int h,int channels=4,double sigma=1){
+        import std.math : exp,ceil;
+        enforce(w>0 && h>0 && long(w)*h<=(1<<25) && (channels==3 || channels==4));
+        enforce(sigma>0 && ceil(3*sigma)<=32);
+        int r=cast(int)ceil(3*sigma);
+        float[33] weights;
+        weights[0]=1;
+        double sum=1;
+        foreach(i;1..r+1){
+            auto v=exp(-.5*(i/sigma)^^2);
+            weights[i]=cast(float)v;
+            sum+=2*v;
+        }
+        foreach(ref v;weights[0..r+1])v=cast(float)(v/sum);
+        bytes=size_t(w)*h*channels;
+        dll=new NativePlugin(library);
+        scope(failure)dll.close();
+        send=dll.symbol!Submit("kiri_queue_submit");
+        take=dll.symbol!Receive("kiri_queue_receive");
+        release=dll.symbol!Release("kiri_queue_close");
+        queue=dll.symbol!Open("kiri_queue_open")(w,h,channels,r,weights.ptr);
+        enforce(queue !is null,"CUDA queue allocation failed");
+    }
+    void submit(const(ubyte)[] frame,int weight=64,bool cut=false){
+        enforce(queue && frame.length==bytes && count<2 && weight>=0 && weight<=256);
+        if(send(queue,frame.ptr,cut?-1:weight)){close();throw new Exception("CUDA submission failed");}
+        count++;
+    }
+    bool receive(ubyte[] frame,bool wait=true){
+        enforce(queue && count && frame.length==bytes);
+        int rc=take(queue,frame.ptr,wait);
+        if(rc==1)return false;
+        if(rc){close();throw new Exception("CUDA readback failed");}
+        count--;
+        return true;
+    }
+    void close(){
+        if(!queue)return;
+        release(queue);queue=null;count=0;dll.close();
+    }
+}

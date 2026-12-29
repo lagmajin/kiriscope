@@ -133,3 +133,86 @@ EXPORT int kiriscope_video_v1(void *state,video::Job *job) {
     return 1;
   }
 }
+
+namespace video {
+// Only frame and pinned I/O are doubled. The ordered compute stream owns
+// history and scratch until all queued kernels have completed.
+struct Queue {
+  struct Slot {
+    Byte *in=nullptr,*out=nullptr;
+    Buffer *frame=nullptr;
+    cudaEvent_t uploaded=nullptr,computed=nullptr,done=nullptr;
+    ~Slot(){
+      if(done)cudaEventDestroy(done);
+      if(computed)cudaEventDestroy(computed);
+      if(uploaded)cudaEventDestroy(uploaded);
+      if(out)cudaFreeHost(out);
+      if(in)cudaFreeHost(in);
+      delete frame;
+    }
+  } slots[2];
+  cudaStream_t upload=nullptr,compute=nullptr,download=nullptr;
+  Job j{};
+  size_t bytes=0;
+  unsigned head=0,count=0;
+  bool first=true;
+  void init(int w,int h,int c,int radius,const float* weights){
+    bytes=size_t(w)*h*c;
+    j.w=w;j.h=h;j.c=c;j.op=5;j.radius=radius;
+    for(int i=0;i<=radius;i++)j.weights[i]=weights[i];
+    check(cudaStreamCreateWithFlags(&upload,cudaStreamNonBlocking));
+    check(cudaStreamCreateWithFlags(&compute,cudaStreamNonBlocking));
+    check(cudaStreamCreateWithFlags(&download,cudaStreamNonBlocking));
+    j.scratch=new Buffer(size_t(w)*h*sizeof(float4));
+    j.history=new Buffer(bytes);
+    for(auto& s:slots){
+      s.frame=new Buffer(bytes);
+      check(cudaMallocHost(&s.in,bytes));check(cudaMallocHost(&s.out,bytes));
+      check(cudaEventCreateWithFlags(&s.uploaded,cudaEventDisableTiming));
+      check(cudaEventCreateWithFlags(&s.computed,cudaEventDisableTiming));
+      check(cudaEventCreateWithFlags(&s.done,cudaEventDisableTiming));
+    }
+  }
+  ~Queue(){
+    for(auto stream:{upload,compute,download})if(stream){
+      cudaStreamSynchronize(stream);cudaStreamDestroy(stream);
+    }
+    delete j.history;delete j.scratch;
+  }
+  void submit(const Byte* src,int blend){
+    auto& s=slots[(head+count)%2];
+    memcpy(s.in,src,bytes);
+    check(cudaMemcpyAsync(s.frame->ptr,s.in,bytes,cudaMemcpyHostToDevice,upload));
+    check(cudaEventRecord(s.uploaded,upload));
+    check(cudaStreamWaitEvent(compute,s.uploaded,0));
+    j.frame=s.frame;j.blend=first?-1:blend;
+    auto data=reinterpret_cast<Byte*>(s.frame->ptr);
+    if(j.c==4)blur<4>(compute,j,data);else blur<3>(compute,j,data);
+    check(cudaEventRecord(s.computed,compute));
+    check(cudaStreamWaitEvent(download,s.computed,0));
+    check(cudaMemcpyAsync(s.out,s.frame->ptr,bytes,cudaMemcpyDeviceToHost,download));
+    check(cudaEventRecord(s.done,download));
+    first=false;count++;
+  }
+};
+}
+EXPORT video::Queue* kiri_queue_open(int w,int h,int c,int radius,const float* weights){
+  if(w<=0||h<=0||int64_t(w)*h>(1<<25)||h>65535*8||(c!=3&&c!=4)||radius<1||radius>32||!weights)return nullptr;
+  video::Queue* q=nullptr;
+  try{q=new video::Queue;q->init(w,h,c,radius,weights);return q;}
+  catch(...){delete q;return nullptr;}
+}
+EXPORT int kiri_queue_submit(video::Queue* q,const unsigned char* src,int blend){
+  if(!q||!src||q->count>=2||blend< -1||blend>256)return -1;
+  try{q->submit(src,blend);return 0;}catch(...){return -2;}
+}
+EXPORT int kiri_queue_receive(video::Queue* q,unsigned char* dst,int wait){
+  if(!q||!q->count||!dst)return -1;
+  auto& s=q->slots[q->head];
+  auto rc=wait?cudaEventSynchronize(s.done):cudaEventQuery(s.done);
+  if(rc==cudaErrorNotReady)return 1;
+  if(rc!=cudaSuccess)return -2;
+  memcpy(dst,s.out,q->bytes);q->head^=1;q->count--;
+  return 0;
+}
+EXPORT void kiri_queue_close(video::Queue* q){delete q;}

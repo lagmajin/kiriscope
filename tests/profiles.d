@@ -65,6 +65,28 @@ void main(string[] args){
     labLog.writeln("mean_limit,peak_limit,ms,accepted,edge,adaptive,mean,peak");
     auto metric=de00?CubeMetric.de00DisplayP3:CubeMetric.labDisplayP3;
     CubeChoice selected;
+    if(de00){
+        auto log=File("build/de00_speed.csv","w");
+        log.writeln("mean_limit,peak_limit,full_ms,early_ms,accepted,edge,mean,peak");
+        foreach(pair;[[.2,2.0],[.05,.6],[.03,.4]]){
+            double[5][2] elapsedMs;
+            CubeChoice reference;
+            foreach(rep;0..6)foreach(order;0..2){
+                int fast=rep%2 ^ order;
+                auto clock=StopWatch(AutoStart.yes);
+                auto c=profiles.selectICC(args[1],args[3],pair[0],pair[1],129,RenderingIntent.relative,
+                                          samples,metric,fast!=0);
+                if(rep)elapsedMs[fast][rep-1]=clock.peek.total!"usecs"/1000.;
+                if(!rep && !order)reference=c;
+                enforce(c.accepted==reference.accepted && c.cube.edge==reference.cube.edge &&
+                        c.meanError==reference.meanError && c.peakError==reference.peakError &&
+                        c.cube.rgb==reference.cube.rgb && c.cube.remap==reference.cube.remap);
+            }
+            foreach(ref t;elapsedMs)sort(t[]);
+            log.writefln("%s,%s,%.3f,%.3f,%s,%d,%.9g,%.9g",pair[0],pair[1],elapsedMs[0][2],elapsedMs[1][2],
+                reference.accepted,reference.cube.edge,reference.meanError,reference.peakError);
+        }
+    }
     foreach(limits;[[.2,2.0],[.05,.6],[.03,.4],[.001,.01]]){
         auto sw=StopWatch(AutoStart.yes);
         auto choice=profiles.selectICC(args[1],args[3],limits[0],limits[1],129,RenderingIntent.relative,samples,metric);
