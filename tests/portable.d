@@ -34,6 +34,20 @@ void main(){
                 enforce(abs(t.pixels[i]-a.pixels[i])<1e-4,"IDCT");
             }
         }
+        // Four outputs per lane, incomplete final transpose tile in both axes.
+        {
+            enum nx=3500,ny=1080;
+            auto impulse=new float[2*nx*ny];
+            impulse[]=0;
+            impulse[2*(nx+2)]=1;
+            g.fft32InPlace(impulse,nx,ny);
+            import std.math : PI,cos,sin;
+            foreach(j;[0,1,17,ny-1])foreach(i;[0,1,875,1749,nx-1]){
+                double phase=-2*PI*(2.*i/nx+1.*j/ny);
+                auto k=2*(j*nx+i);
+                enforce(abs(impulse[k]-cos(phase))<1e-4 && abs(impulse[k+1]-sin(phase))<1e-4);
+            }
+        }
         // Non-square, incomplete transpose tile and a mixed-radix column.
         auto grid=new float[2*257*1080];
         foreach(i,ref v;grid)v=(i%53)/53.0f;

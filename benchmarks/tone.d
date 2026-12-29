@@ -36,8 +36,10 @@ void main(string[] args){
             auto img=calibration.download();
             float[] rgb;
             for(int j=3;j<first.width*first.height;j+=211)rgb~=img.pixels[j*4..j*4+3];
+            auto score=args[2]=="de00"?new CudaCubeEvaluator("build/kiri_accel.dll"):null;
+            scope(exit)if(score !is null)score.close();
             auto choice=(args[2]=="lab" || args[2]=="de00")?
-                profiles.selectICC(args[3],args[4],.05,.6,129,RenderingIntent.relative,rgb,args[2]=="de00"?CubeMetric.de00DisplayP3:CubeMetric.labDisplayP3):
+                profiles.selectICC(args[3],args[4],.05,.6,129,RenderingIntent.relative,rgb,args[2]=="de00"?CubeMetric.de00DisplayP3:CubeMetric.labDisplayP3,true,score):
                 profiles.selectICC(args[3],args[4],.00015,.003,129,RenderingIntent.relative,rgb);
             enforce(choice.accepted,"No LUT meets both sample error limits");
             cube=choice.cube;

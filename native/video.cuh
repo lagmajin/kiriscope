@@ -179,10 +179,10 @@ struct Queue {
     }
     delete j.history;delete j.scratch;
   }
-  void submit(const Byte* src,int blend){
+  void submit(const Byte* src,int blend,Byte* target=nullptr){
     auto& s=slots[(head+count)%2];
-    memcpy(s.in,src,bytes);
-    check(cudaMemcpyAsync(s.frame->ptr,s.in,bytes,cudaMemcpyHostToDevice,upload));
+    if(!target){memcpy(s.in,src,bytes);src=s.in;}
+    check(cudaMemcpyAsync(s.frame->ptr,src,bytes,cudaMemcpyHostToDevice,upload));
     check(cudaEventRecord(s.uploaded,upload));
     check(cudaStreamWaitEvent(compute,s.uploaded,0));
     j.frame=s.frame;j.blend=first?-1:blend;
@@ -190,7 +190,7 @@ struct Queue {
     if(j.c==4)blur<4>(compute,j,data);else blur<3>(compute,j,data);
     check(cudaEventRecord(s.computed,compute));
     check(cudaStreamWaitEvent(download,s.computed,0));
-    check(cudaMemcpyAsync(s.out,s.frame->ptr,bytes,cudaMemcpyDeviceToHost,download));
+    check(cudaMemcpyAsync(target?target:s.out,s.frame->ptr,bytes,cudaMemcpyDeviceToHost,download));
     check(cudaEventRecord(s.done,download));
     first=false;count++;
   }
@@ -216,3 +216,23 @@ EXPORT int kiri_queue_receive(video::Queue* q,unsigned char* dst,int wait){
   return 0;
 }
 EXPORT void kiri_queue_close(video::Queue* q){delete q;}
+
+EXPORT unsigned char* kiri_video_pin(size_t bytes){
+  unsigned char* p=nullptr;
+  return cudaMallocHost(&p,bytes)==cudaSuccess?p:nullptr;
+}
+EXPORT void kiri_video_unpin(unsigned char* p){cudaFreeHost(p);}
+EXPORT int kiri_video_batch(video::Queue* q,const unsigned char* src,unsigned char* dst,int n,int blend,int cut){
+  if(!q||q->count||!src||!dst||n<=0||blend<0||blend>256)return -1;
+  try{
+    for(int i=0;i<n;++i){
+      // Reuse a frame only after its previous download. Host buffers are
+      // disjoint, so this dependency can stay entirely on the device.
+      if(i>=2)check(cudaStreamWaitEvent(q->upload,q->slots[q->head].done,0));
+      q->submit(src+i*q->bytes,!i&&cut?-1:blend,dst+i*q->bytes);
+      q->count=0;q->head^=1;
+    }
+    check(cudaStreamSynchronize(q->download));
+    return 0;
+  }catch(...){return -2;}
+}

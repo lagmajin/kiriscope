@@ -66,25 +66,30 @@ void main(string[] args){
     auto metric=de00?CubeMetric.de00DisplayP3:CubeMetric.labDisplayP3;
     CubeChoice selected;
     if(de00){
-        auto log=File("build/de00_speed.csv","w");
-        log.writeln("mean_limit,peak_limit,full_ms,early_ms,accepted,edge,mean,peak");
+        auto gpuScore=new CudaCubeEvaluator("build/kiri_accel.dll");
+        scope(exit)gpuScore.close();
+        auto log=File("build/de00_gpu.csv","w");
+        log.writeln("mean_limit,peak_limit,full_ms,early_ms,gpu_ms,accepted,edge,mean,peak,mean_delta,peak_delta");
         foreach(pair;[[.2,2.0],[.05,.6],[.03,.4]]){
-            double[5][2] elapsedMs;
+            double[5][3] elapsedMs;
+            double meanDelta=0,peakDelta=0;
             CubeChoice reference;
-            foreach(rep;0..6)foreach(order;0..2){
-                int fast=rep%2 ^ order;
+            foreach(rep;0..6)foreach(order;0..3){
+                int fast=(rep+order)%3;
                 auto clock=StopWatch(AutoStart.yes);
                 auto c=profiles.selectICC(args[1],args[3],pair[0],pair[1],129,RenderingIntent.relative,
-                                          samples,metric,fast!=0);
+                                          samples,metric,fast!=0,fast==2?gpuScore:null);
                 if(rep)elapsedMs[fast][rep-1]=clock.peek.total!"usecs"/1000.;
                 if(!rep && !order)reference=c;
+                meanDelta=max(meanDelta,abs(c.meanError-reference.meanError));
+                peakDelta=max(peakDelta,abs(c.peakError-reference.peakError));
                 enforce(c.accepted==reference.accepted && c.cube.edge==reference.cube.edge &&
-                        c.meanError==reference.meanError && c.peakError==reference.peakError &&
+                        meanDelta<1e-6 && peakDelta<1e-6 &&
                         c.cube.rgb==reference.cube.rgb && c.cube.remap==reference.cube.remap);
             }
             foreach(ref t;elapsedMs)sort(t[]);
-            log.writefln("%s,%s,%.3f,%.3f,%s,%d,%.9g,%.9g",pair[0],pair[1],elapsedMs[0][2],elapsedMs[1][2],
-                reference.accepted,reference.cube.edge,reference.meanError,reference.peakError);
+            log.writefln("%s,%s,%.3f,%.3f,%.3f,%s,%d,%.9g,%.9g,%.9g,%.9g",pair[0],pair[1],elapsedMs[0][2],elapsedMs[1][2],elapsedMs[2][2],
+                reference.accepted,reference.cube.edge,reference.meanError,reference.peakError,meanDelta,peakDelta);
         }
     }
     foreach(limits;[[.2,2.0],[.05,.6],[.03,.4],[.001,.01]]){

@@ -129,12 +129,58 @@ struct CubeChoice {
     CubeMetric metric;
 }
 
+/// Optional CUDA scoring workspace for ICC selection. One per concurrent caller.
+final class CudaCubeEvaluator {
+    private alias Open=extern(C) void* function();
+    private alias Release=extern(C) void function(void*);
+    private alias Score=extern(C) int function(void*,const(float)*,const(float)*,int,
+        const(float)*,const(float)*,int,int,double*);
+    private NativePlugin dll;
+    private void* state;
+    private Score score;
+    private Release release;
+    private double[] partial;
+    this(string library){
+        dll=new NativePlugin(library);
+        scope(failure)dll.close();
+        release=dll.symbol!Release("kiri_de00_close");
+        score=dll.symbol!Score("kiri_de00");
+        state=dll.symbol!Open("kiri_de00_open")();
+        enforce(state !is null);
+    }
+    void close(){
+        if(!state)return;
+        release(state);state=null;dll.close();
+    }
+    private void measure(const ref ColorCube c,const(float)[] probes,const(float)[] truth,
+                         ref CubeChoice result,CubeMetric metric){
+        import std.algorithm : max;
+        int count=cast(int)(probes.length/3);
+        int blocks=(count+255)/256;
+        if(partial.length<2*blocks)partial.length=2*blocks;
+        enforce(state && !score(state,c.rgb.ptr,c.remap.length?c.remap.ptr:null,c.edge,
+            probes.ptr,truth.ptr,count,metric==CubeMetric.de00DisplayP3,partial.ptr),"CUDA CIEDE2000 failed");
+        double sum=0,peak=0;
+        foreach(i;0..blocks){
+            sum+=partial[2*i];peak=max(peak,partial[2*i+1]);
+        }
+        enforce(isFinite(sum) && isFinite(peak));
+        result.metric=metric;result.meanError=sum/count;result.peakError=peak;
+    }
+}
+
 // CPU mirror of the four-vertex interpolation used by applyCube.
 private void evaluateCube(const ref ColorCube c,const(float)[] probes,
                           const(float)[] truth,ref CubeChoice choice,CubeMetric metric,
-                          double meanLimit,double peakLimit,bool prune){
+                          double meanLimit,double peakLimit,bool prune,CudaCubeEvaluator gpu){
     import std.algorithm : swap,min,max;
     import std.math : abs;
+    if(gpu !is null){
+        gpu.measure(c,probes,truth,choice,metric);
+        // Recheck close calls with the original accumulation order.
+        if(abs(choice.meanError-meanLimit)>1e-6 && abs(choice.peakError-peakLimit)>1e-6)return;
+        prune=false;
+    }
     int n=c.edge;
     double total=0,peak=0;
     choice.metric=metric;
@@ -261,7 +307,9 @@ final class ColorProfiles {
     /// Failure returns no cube and the last measured errors.
     CubeChoice selectICC(string src,string dst,double meanLimit,double peakLimit,
                          int maxEdge=129,RenderingIntent intent=RenderingIntent.relative,
-                         const(float)[] sampleRGB=null,CubeMetric metric=CubeMetric.rgb,bool earlyReject=true){
+                         const(float)[] sampleRGB=null,CubeMetric metric=CubeMetric.rgb,bool earlyReject=true,
+                         CudaCubeEvaluator gpu=null){
+        enforce(gpu is null || metric==CubeMetric.de00SRGB || metric==CubeMetric.de00DisplayP3);
         enforce(isFinite(meanLimit) && meanLimit>=0 && isFinite(peakLimit) && peakLimit>=0);
         enforce(maxEdge>=17 && maxEdge<=129);
         auto probes=new float[8192*3];
@@ -292,11 +340,11 @@ final class ColorProfiles {
                 // Keep full diagnostics for the final candidate on failure.
                 bool prune=earlyReject && (metric==CubeMetric.de00SRGB || metric==CubeMetric.de00DisplayP3)
                     && (n!=maxEdge || (!adaptive && n!=129));
-                evaluateCube(c,probes,truth,result,metric,meanLimit,peakLimit,prune);
+                evaluateCube(c,probes,truth,result,metric,meanLimit,peakLimit,prune,gpu);
                 if(sampleRGB.length && result.meanError<=meanLimit && result.peakError<=peakLimit){
                     import std.algorithm : max;
                     CubeChoice actual;
-                    evaluateCube(c,sampleRGB,sampleTruth,actual,metric,meanLimit,peakLimit,prune);
+                    evaluateCube(c,sampleRGB,sampleTruth,actual,metric,meanLimit,peakLimit,prune,gpu);
                     result.meanError=max(result.meanError,actual.meanError);
                     result.peakError=max(result.peakError,actual.peakError);
                 }

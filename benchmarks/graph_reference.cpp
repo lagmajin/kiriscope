@@ -21,8 +21,8 @@ API double spectralRef(int w,int h,float* data,float* mask,float* out){
         auto f=g::createDFT({w,h},cv::DFT_COMPLEX_INPUT);
         auto inv=g::createDFT({w,h},cv::DFT_COMPLEX_INPUT|cv::DFT_INVERSE|cv::DFT_SCALE);
         G a,b,c,m;
-        m.upload(cv::Mat(h,w,CV_32FC2,mask));
-        auto apply=[&]{f->compute(a,b);g::mulSpectrums(b,m,c,0);inv->compute(c,a);};
+        if(mask)m.upload(cv::Mat(h,w,CV_32FC2,mask));
+        auto apply=[&]{f->compute(a,b);if(mask)g::mulSpectrums(b,m,c,0);inv->compute(mask?c:b,a);};
         cv::Mat host(h,w,CV_32FC2,data),result(h,w,CV_32FC2,out);
         a.upload(host);apply();a.upload(host);g::Stream::Null().waitForCompletion();
         auto t=Clock::now();apply();double us=elapsed(t);
@@ -152,7 +152,7 @@ API double queueRef(int w,int h,int count,uchar* inputs,uchar* output){
 }
 
 // Match the two pinned staging slots and ordered history of CudaVideoQueue.
-API double queueAsyncRef(int w,int h,int count,uchar* inputs,uchar* output){
+API double queueAsyncRef(int w,int h,int count,uchar* inputs,uchar* output,int pinned){
     try{
         auto filter=g::createGaussianFilter(CV_8UC4,CV_8UC4,{7,7},1.,1.,cv::BORDER_REPLICATE,cv::BORDER_REPLICATE);
         g::Stream upload,compute,download;
@@ -174,8 +174,10 @@ API double queueAsyncRef(int w,int h,int count,uchar* inputs,uchar* output){
         auto t=Clock::now();
         for(int i=0;i<count;i++){
             int k=i%2;
-            auto m=in[k].createMatHeader();
-            cv::Mat(h,w,CV_8UC4,inputs+4*w*h*i).copyTo(m);
+            if(pinned && i>=2)upload.waitEvent(done[k]);
+            cv::Mat source(h,w,CV_8UC4,inputs+4*w*h*i);
+            auto m=pinned?source:in[k].createMatHeader();
+            if(!pinned)source.copyTo(m);
             frames[k].upload(m,upload);sent[k].record(upload);
             compute.waitEvent(sent[k]);
             filter->apply(frames[k],blur,compute);
@@ -184,11 +186,11 @@ API double queueAsyncRef(int w,int h,int count,uchar* inputs,uchar* output){
             history.copyTo(frames[k],compute);
             processed[k].record(compute);
             download.waitEvent(processed[k]);
-            auto dst=out[k].createMatHeader();
+            auto dst=pinned?cv::Mat(h,w,CV_8UC4,output+4*w*h*i):out[k].createMatHeader();
             frames[k].download(dst,download);done[k].record(download);
-            if(i)take(i-1);
+            if(!pinned && i)take(i-1);
         }
-        take(count-1);
+        if(pinned)download.waitForCompletion();else take(count-1);
         return elapsed(t);
     }FAIL
 }

@@ -35,6 +35,19 @@ void tiledSpectrum(uint row,uint lane){
                 fftTile[1024-bank+idx+2*span]=(a+c)-(b+d);
                 fftTile[1024-bank+idx+3*span]=(a-c)-rot;
             }
+        }else if(r==3 && (level&0x40000000u)){
+            for(uint k=lane;k<len/3;k+=256){
+                uint j=k%span,idx=k/span*groupSize+j;
+                float2 t;
+                sincos((inv?2.09439510239:-2.09439510239)*float(j)/span,t.y,t.x);
+                float2 a=fftTile[bank+k],b=multiplyPhase(fftTile[bank+k+len/3],t);
+                float2 c=multiplyPhase(fftTile[bank+k+2*(len/3)],multiplyPhase(t,t));
+                float2 mid=a-.5*(b+c),odd=b-c;
+                float2 rot=(inv?.86602540378:-.86602540378)*float2(-odd.y,odd.x);
+                fftTile[1024-bank+idx]=a+b+c;
+                fftTile[1024-bank+idx+span]=mid+rot;
+                fftTile[1024-bank+idx+2*span]=mid-rot;
+            }
         }else if(r==2 && (level&0x80000000u)){
             // Both outputs share the same rotated second input.
             for(uint k=lane;k<len/2;k+=256){

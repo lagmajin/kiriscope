@@ -414,3 +414,4 @@ KAPI int kiri_seed_flow(Session* s,unsigned* dst,unsigned n,int bytes){
     if(cudaGetLastError()||cudaMemcpy(dst+20+2*n,s->original.p,bytes,cudaMemcpyDeviceToDevice))return -5;
     return int(cudaStreamSynchronize(0));
 }
+#include "de00.cuh"

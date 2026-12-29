@@ -22,6 +22,8 @@ final class PortableVision {
     bool batchOrb=true;
     bool cooperativeDescriptors=true;
     bool pairedButterflies=true;
+    bool groupedRadices=true;
+    bool foldTranspose=true;
     bool parallelSelection=true;
     bool transposeColumns=true;
     this(Backend backend,string path){
@@ -41,6 +43,7 @@ final class PortableVision {
         Step[] steps;
         if(cosine)steps~=Step(23,w,h,inverse);
         uint pairedFlag=pairedButterflies?0x80000000u:0;
+        if(groupedRadices)pairedFlag|=0x40000000u;
         foreach(axis;0..2){
             int n=axis?h:w;
             bool flip=axis==1 && transposeColumns && sharedMemory && n>1024 && n<=4096 && w>=256;
@@ -55,10 +58,14 @@ final class PortableVision {
                 int parts=(n+1023)/1024;
                 while(n%parts)parts++;
                 int flags=(flip?0:axis)|(inverse?2:0);
-                if(flip)steps~=Step(41,w,h,0);
+                if(flip){
+                    if(foldTranspose && steps.length && steps[$-1].op==53)
+                        steps[$-1].op=54; // Finish row FFT and transpose all four outputs.
+                    else steps~=Step(41,w,h,0);
+                }
                 int tw=flip?h:w,th=flip?w:h;
                 steps~=Step(38,tw,th,pairedFlag|cast(uint)(((parts-1)<<2)|flags));
-                steps~=Step(flip?41:22,tw,th,cast(uint)(((n/parts)<<18)|(parts<<2)|flags));
+                steps~=Step(flip?41:(groupedRadices && !axis && parts==4?53:22),tw,th,cast(uint)(((n/parts)<<18)|(parts<<2)|flags));
                 continue;
             }
             for(int span=1;span<n;){

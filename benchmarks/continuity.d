@@ -6,13 +6,13 @@ import std.stdio,std.math,std.algorithm,std.datetime.stopwatch,std.exception;
 extern(C) void* seqOpen();
 extern(C) void seqClose(void*);
 extern(C) int seqStep(void*,int,int,int,const(ubyte)*,float*);
-extern(C) double queueAsyncRef(int,int,int,ubyte*,ubyte*);
+extern(C) double queueAsyncRef(int,int,int,ubyte*,ubyte*,int);
 extern(C) double queueRef(int,int,int,ubyte*,ubyte*);
 
 enum lib="build/kiri_cuda.dll",accel="build/kiri_accel.dll";
 enum w=640,h=360;
-void tracks(bool live){
-    auto log=File(live?"build/roundtrip.csv":"build/continuity.csv","w");
+void tracks(bool live,bool probe=false){
+    auto log=File(probe?"build/reentry.csv":live?"build/roundtrip.csv":"build/continuity.csv","w");
     if(!live)log.writeln("clip,method,frames,us_per_frame,seeds,visible_slots,correct,wrong,hidden_slots,false_visible,returns,first_correct,searches,reseeds");
     if(live)log.writeln("clip,method,frames,us_per_frame,seeds,final_correct,final_wrong,final_missing,hidden_slots,false_visible,first_reported,searches,reseeds");
     auto ctx=Context.open(Backend.cuda,lib);
@@ -22,27 +22,27 @@ void tracks(bool live){
         auto first=Mat8.wrap(raw[0..w*h],w,h);
         auto next=Mat8(w,h);
         auto readFrame=read("build/"~(name=="bear"?"backpack":"bear")~".gray");
-        foreach(mode;0..3){
+        foreach(mode;probe?[-1,1,2]:[0,1,2]){
             auto refImpl=mode==2?seqOpen():null;
             scope(exit)if(refImpl)seqClose(refImpl);
             auto gpu=mode==0?new CudaVision(accel):null;
             scope(exit)if(gpu !is null)gpu.close();
             auto plain=mode==0?gpu.trackOrb(first,ctx):null;
             scope(exit)if(plain !is null)plain.close();
-            auto anchored=mode==1?new CudaAnchorFlow(ctx,accel,first):null;
+            auto anchored=mode!=0 && mode!=2?new CudaAnchorFlow(ctx,accel,first,500,30,mode==1):null;
             scope(exit)if(anchored !is null)anchored.close();
             Point[] origin;
             auto tmp=new float[1500];
             AnchorConsensus gate;
             if(mode==0){
                 foreach(p;gpu.readPoints(0))origin~=Point(p.x,p.y);
-            }else if(mode==1)origin=anchored.origins.dup;
+            }else if(anchored !is null)origin=anchored.origins.dup;
             else{
                 enforce(refImpl !is null);
                 int n=seqStep(refImpl,0,w,h,first.pixels.ptr,tmp.ptr);
                 enforce(n>=8);
                 foreach(i;0..n)origin~=Point(tmp[3*i],tmp[3*i+1]);
-                gate=AnchorConsensus(origin);
+                gate=AnchorConsensus(origin);gate.retain(first);
             }
             auto outFlow=new FlowResult[origin.length],matched=outFlow.dup;
             void step(int op,FlowResult[] dest){
@@ -58,11 +58,14 @@ void tracks(bool live){
             foreach(i;1..frames+1){
                 int x=abs(i%80-40)-40,y=22-abs(i%44-22);
                 int phase=i%100;
-                bool blocked=live?(i>=end-10 && i<end+10):(phase>=56 && phase<76);
+                bool blocked=probe?(i>=frames-20 && i<frames):live?(i>=end-10 && i<end+10):(phase>=56 && phase<76);
                 next.pixels[]=0;
                 if(blocked){
                     auto distractor=cast(ubyte[])readFrame;
                     next.pixels[]=distractor[0..w*h];
+                }else if(probe && i==frames){
+                    x=-11;y=7;
+                    foreach(row;y..h)next.row(row)[0..w+x]=first.row(row-y)[-x..w];
                 }else if(live){
                     size_t offset=(end-abs(i-end))*w*h;
                     next.pixels[]=raw[offset..offset+w*h];
@@ -70,12 +73,12 @@ void tracks(bool live){
                 }else foreach(row;y..h)next.row(row)[0..w+x]=first.row(row-y)[-x..w];
                 auto timer=StopWatch(AutoStart.yes);
                 if(mode==0){plain.advance(next.pixels);plain.download(outFlow);}
-                else if(mode==1)anchored.advance(next,outFlow);
+                else if(anchored !is null)anchored.advance(next,outFlow);
                 else{
                     step(1,outFlow);
                     if(gate.needsAnchor(outFlow)){
                         ++searches;step(2,matched);
-                        bool restored=gate.restore(outFlow,matched);
+                        bool restored=gate.restore(outFlow,matched,next);
                         if(restored || gate.suspended){
                             if(restored)++reseeds;
                             foreach(j,p;gate.seeds()){
@@ -100,12 +103,12 @@ void tracks(bool live){
                 if(lastHidden&&!blocked){returns++;firstOK+=hits;}
                 lastHidden=blocked;
             }
-            if(mode==1){searches=anchored.searches;reseeds=anchored.reseeds;if(!live)enforce(firstOK>0);}
+            if(anchored !is null){searches=anchored.searches;reseeds=anchored.reseeds;if(!live)enforce(firstOK>0);}
             if(live)log.writefln("%s,%s,%d,%.2f,%d,%d,%d,%d,%d,%d,%d,%d,%d",name,
-                ["lk","anchor","opencv_cuda"][mode],frames,ns/1000./frames,origin.length,
+                mode<0?"previous":["lk","anchor","opencv_cuda"][mode],frames,ns/1000./frames,origin.length,
                 ok,wrong,slots-ok-wrong,hidden,falseVisible,firstOK,searches,reseeds);
             else log.writefln("%s,%s,%d,%.2f,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",name,
-                ["lk","anchor","opencv_cuda"][mode],frames,ns/1000./frames,origin.length,
+                mode<0?"previous":["lk","anchor","opencv_cuda"][mode],frames,ns/1000./frames,origin.length,
                 slots,ok,wrong,hidden,falseVisible,returns,firstOK,searches,reseeds);
             log.flush();
         }
@@ -120,12 +123,24 @@ void video(){
     auto pipe=ctx.video(width,height);scope(exit)pipe.close();
     auto queue=new CudaVideoQueue(lib,width,height);scope(exit)queue.close();
     auto asyncGold=src.dup;
-    double[5][4] times;
-    foreach(rep;0..6)foreach(k;0..4){
-        int mode=(k+rep)%4;
+    auto batch=new CudaPinnedBatch(lib,bytes,n);
+    scope(exit)batch.close();
+    batch.input[]=src[];
+    auto pinned=batch.output.dup,pinnedGold=src.dup;
+    double[5][6] times;
+    foreach(rep;0..6)foreach(k;0..6){
+        int mode=(k+rep)%6;
         double us;
-        if(mode==3){
-            us=queueAsyncRef(width,height,n,src.ptr,asyncGold.ptr);enforce(us>0);
+        if(mode==5){
+            us=queueAsyncRef(width,height,n,batch.input.ptr,batch.output.ptr,1);enforce(us>0);
+            pinnedGold[]=batch.output[];
+        }else if(mode==4){
+            auto timer=StopWatch(AutoStart.yes);
+            queue.process(batch,64,true);
+            us=timer.peek.total!"nsecs"/1000.;
+            pinned[]=batch.output[];
+        }else if(mode==3){
+            us=queueAsyncRef(width,height,n,src.ptr,asyncGold.ptr,0);enforce(us>0);
         }else if(mode==0){
             us=queueRef(width,height,n,src.ptr,gold.ptr);enforce(us>0);
         }else{
@@ -143,15 +158,15 @@ void video(){
         }
         if(rep)times[mode][rep-1]=us/n;
     }
-    enforce(baseline==result && asyncGold==gold);
+    enforce(baseline==result && asyncGold==gold && pinned==baseline && pinnedGold==gold);
     long sum;int peak;
     foreach(i,v;result){int d=abs(int(v)-gold[i]);sum+=d;peak=max(peak,d);}
     auto log=File("build/async_video.csv","w");
     log.writeln("backend,us_per_frame,mae,max");
     foreach(i,ref t;times){
         sort(t[]);
-        log.writefln("%s,%.2f,%.9g,%d",["opencv_cuda","sync","queue","opencv_async"][i],t[2],(i==1 || i==2)?double(sum)/result.length:0,(i==1 || i==2)?peak:0);
+        log.writefln("%s,%.2f,%.9g,%d",["opencv_cuda","sync","queue","opencv_async","pinned","opencv_pinned"][i],t[2],(i==1 || i==2 || i==4)?double(sum)/result.length:0,(i==1 || i==2 || i==4)?peak:0);
     }
     enforce(peak<=3);
 }
-void main(string[] args){if(args.length>1 && args[1]=="video")video();else if(args.length>1)tracks(true);else{tracks(false);video();}}
+void main(string[] args){if(args.length>1 && args[1]=="video")video();else if(args.length>1)tracks(true,args[1]=="probe");else{tracks(false);video();}}

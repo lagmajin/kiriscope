@@ -120,6 +120,14 @@ void main(){
             queue.receive(dst);
             foreach(v;dst)enforce(v==0);
             enforce(!queue.pending);
+            auto batch=new CudaPinnedBatch("build/kiri_cuda.dll",frame.length,3);
+            scope(exit)batch.close();
+            batch.input[]=0;
+            batch.input[0..frame.length]=200;
+            queue.process(batch,128,true);
+            foreach(i,v;batch.output)enforce(v==[200,100,50][i/frame.length]);
+            queue.process(batch,128);
+            enforce(batch.output[0]==125);
             queue.submit(frame);
         }
     }

@@ -266,8 +266,43 @@ final class CudaVideoQueue {
         count--;
         return true;
     }
+    /// Direct DMA with a single completion wait. Keep the pinned batch for reuse.
+    void process(CudaPinnedBatch batch,int weight=64,bool cut=false){
+        enforce(queue && !count && batch !is null && batch.ptr && batch.stride==bytes &&
+                weight>=0 && weight<=256);
+        alias Run=extern(C) int function(void*,const(ubyte)*,ubyte*,int,int,int);
+        if(dll.symbol!Run("kiri_video_batch")(queue,batch.input.ptr,batch.output.ptr,batch.frames,weight,cut)){
+            close();throw new Exception("CUDA batch processing failed");
+        }
+    }
     void close(){
         if(!queue)return;
         release(queue);queue=null;count=0;dll.close();
+    }
+}
+
+/// Page-locked packed bytes. Do not retain the slices after close().
+final class CudaPinnedBatch {
+    private NativePlugin dll;
+    private alias Release=extern(C) void function(ubyte*);
+    private Release release;
+    private ubyte* ptr;
+    private size_t stride;
+    private int frames;
+    this(string library,size_t frameBytes,int count){
+        enforce(count>0 && frameBytes && frameBytes<=size_t.max/2/count);
+        stride=frameBytes;frames=count;
+        dll=new NativePlugin(library);
+        scope(failure)dll.close();
+        alias Pin=extern(C) ubyte* function(size_t);
+        release=dll.symbol!Release("kiri_video_unpin");
+        ptr=dll.symbol!Pin("kiri_video_pin")(2*stride*count);
+        enforce(ptr !is null,"Cannot allocate pinned video batch");
+    }
+    ubyte[] input(){enforce(ptr);return ptr[0..stride*frames];}
+    ubyte[] output(){enforce(ptr);return ptr[stride*frames..2*stride*frames];}
+    void close(){
+        if(!ptr)return;
+        release(ptr);ptr=null;dll.close();
     }
 }

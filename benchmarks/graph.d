@@ -24,7 +24,8 @@ void filters(T)(T g,string label,int w,int h,float[] input,float[] gold,int mode
         g.stageSpectrum(input,w,h);
         double t=timed({
             g.residentFFT();
-            if(mode==4){
+            if(mode==5){} // FFT round trip without gain
+            else if(mode==4){
                 g.frequencyFilter(.03f,true);
                 g.frequencyFilter(.08f);
             }
@@ -42,7 +43,7 @@ void filters(T)(T g,string label,int w,int h,float[] input,float[] gold,int mode
     log.writefln("%s,%s,%s,%.2f,%.9g,%.9g",w,mode,label,us,peak,sqrt(sum/input.length));
     log.flush();enforce(peak<.0001);
 }
-void spectrum(){
+void spectrum(bool fftOnly=false){
     auto log=File("build/frequency.csv","w");
     log.writeln("width,mode,backend,us,max_cv,rmse_cv");
     foreach(w;[640,3840]){
@@ -50,14 +51,15 @@ void spectrum(){
         uint seed=23;
         auto input=new float[2*n],mask=input.dup,gold=input.dup;
         foreach(i;0..n){seed=seed*1664525+1013904223;input[i*2]=(seed>>8)/16777216.0f;input[i*2+1]=0;}
-        foreach(mode;0..4){
+        foreach(mode;0..6){
+            if(mode==4 || (fftOnly && mode!=5))continue;
             foreach(i;0..n){
                 int x=i%w,y=i/w;
                 double u=double(min(x,w-x))/w,v=double(min(y,h-y))/h;
                 double gain=exp(-(u*u+v*v)*.5/(.08*.08));
-                mask[2*i]=cast(float)(mode==3?gain*(1-exp(-(u*u+v*v)*.5/(.03*.03))):mode==2?2-gain:mode?1-gain:gain);mask[2*i+1]=0;
+                mask[2*i]=cast(float)(mode==5?1:mode==3?gain*(1-exp(-(u*u+v*v)*.5/(.03*.03))):mode==2?2-gain:mode?1-gain:gain);mask[2*i+1]=0;
             }
-            auto cv=median({return spectralRef(w,h,input.ptr,mask.ptr,gold.ptr);});
+            auto cv=median({return spectralRef(w,h,input.ptr,mode==5?null:mask.ptr,gold.ptr);});
             log.writefln("%s,%s,opencv_cuda,%.2f,0,0",w,mode,cv);
             auto cu=new CudaVision("build/kiri_accel.dll");scope(exit)cu.close();
             filters(cu,"cuda",w,h,input,gold,mode,log);
@@ -65,6 +67,16 @@ void spectrum(){
             foreach(b;[Backend.vulkan,Backend.directX12]){
                 auto g=new PortableVision(b,lib(b));scope(exit)g.close();
                 import std.conv : to;
+                if(mode==5){
+                    g.groupedRadices=false;
+                    filters(g,b.to!string~"_previous",w,h,input,gold,mode,log);
+                    g.groupedRadices=true;
+                    if(w>3072){
+                        g.foldTranspose=false;
+                        filters(g,b.to!string~"_radix",w,h,input,gold,mode,log);
+                        g.foldTranspose=true;
+                    }
+                }
                 filters(g,b.to!string,w,h,input,gold,mode,log);
                 if(mode==3)filters(g,b.to!string,w,h,input,gold,4,log);
             }
@@ -165,7 +177,39 @@ void tracks(){
         }
     }
 }
+// Alternate the order on the same context, so slowdowns do not always
+// affect one implementation first. Timed region excludes staging.
+void pairedFFT(){
+    enum w=3840,h=2160;
+    auto input=new float[2*w*h],gold=input.dup;
+    uint seed=23;
+    foreach(i;0..w*h){
+        seed=seed*1664525+1013904223;
+        input[2*i]=(seed>>8)/16777216.0f;input[2*i+1]=0;
+    }
+    auto log=File("build/paired_fft.csv","w");
+    log.writeln("backend,rep,previous_us,current_us,opencv_us");
+    foreach(engine;[Backend.vulkan,Backend.directX12]){
+        auto g=new PortableVision(engine,lib(engine));scope(exit)g.close();
+        foreach(rep;0..20){
+            double[3] t;
+            foreach(k;0..3){
+                int mode=(rep%2?2-k:k);
+                if(mode==2){
+                    t[2]=spectralRef(w,h,input.ptr,null,gold.ptr);
+                    enforce(t[2]>0);
+                }else{
+                    g.groupedRadices=mode==1;
+                    g.stageSpectrum(input,w,h);
+                    t[mode]=timed({g.residentFFT();g.residentFFT(true);});
+                }
+            }
+            if(rep>=2)log.writefln("%s,%d,%.2f,%.2f,%.2f",engine,rep-1,t[0],t[1],t[2]);
+        }
+    }
+}
 void main(string[] args){
-    spectrum();
+    if(args.length>1 && args[1]=="paired"){pairedFFT();return;}
+    spectrum(args.length>1 && args[1]=="fft");
     if(args.length==1){tracks();video();}
 }
