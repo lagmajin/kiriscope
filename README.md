@@ -2,6 +2,8 @@
 
 D言語の画像・動画処理ライブラリです。CPUの画像処理はDで実装し、PNG入出力にはlibpng 1.6を使います。OpenCVは比較用で、本体へのリンクは不要です。
 
+[GPU常駐ORB・Vulkan・DirectX 12・4K HDRとOpenCV CUDA比較](docs/device.md)
+
 [混合基数FFT・CUDA版ORB・GPUデコードと実写比較](docs/acceleration.md)
 
 [GPU自動選択と非同期RGB・RGBA](docs/dispatch.md) ・ [SIMD・FFT・ORB・動画処理とOpenCV比較](docs/vision.md) ・ [サンプル](examples/vision.d)

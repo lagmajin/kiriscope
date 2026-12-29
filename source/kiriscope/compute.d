@@ -18,7 +18,7 @@ version (Windows) {
 }
 
 
-private enum Op : uint { create, destroy, allocate, free, upload, dispatch, download, parallax, sequenceMatch, streamMatch, writeSlot, fusedPatch, studio }
+private enum Op : uint { create, destroy, allocate, free, upload, dispatch, download, parallax, sequenceMatch, streamMatch, writeSlot, fusedPatch, studio, vision }
 private struct Request {
     Op op;
     uint w, h, sobel, level;
@@ -441,6 +441,22 @@ final class Context {
         }
         counters.uploads++;counters.dispatches++;counters.downloads++;
     }
+    package struct VisionStep {uint op,width,height,param;}
+    package void visionRun(uint[] input,uint[] output,VisionStep[] steps){
+        import std.algorithm : max,swap;
+        enforce(!closed && (activeBackend==Backend.vulkan || activeBackend==Backend.directX12));
+        auto size=max(input.length,output.length);
+        enforce(size && size<=(1u<<25));
+        reset();
+        auto a=acquire(cast(uint)size,1),b=acquire(cast(uint)size,1);
+        call(Request(Op.upload,cast(uint)input.length,1,0,0,null,a,input.ptr));
+        foreach(step;steps){
+            call(Request(Op.vision,step.width,step.height,step.op,step.param,a,b));
+            swap(a,b);
+        }
+        call(Request(Op.download,cast(uint)output.length,1,0,0,a,null,output.ptr));
+    }
+
     private void* acquire(uint w, uint h) {
         size_t bytes = size_t(w) * h * 4;
         size_t best = pool.length;

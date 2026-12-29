@@ -57,6 +57,12 @@ template <class Device> int invoke(void **state, Request *r) noexcept {
       d->dispatch(*a, *b, *r);
       break;
 #endif
+#ifdef KIRI_PATCH_SEARCH
+    case 13:
+      if(r->sobel<22 || r->sobel>28)throw std::runtime_error("Invalid vision operation");
+      d->dispatch(*a,*b,*r);
+      break;
+#endif
     case 12:
       if (r->sobel < 5 || r->sobel > 21) throw std::runtime_error("Invalid studio operation");
       d->dispatch(*a,*b,*r);

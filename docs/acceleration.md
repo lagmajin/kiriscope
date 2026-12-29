@@ -19,9 +19,11 @@ void analyze(Mat8 a, Mat8 b, Mat64f plane, SpectrumValue[] samples){
 
 同一スレッドで再利用し、最後に close する。CUDA側は最後に使った寸法のcuFFTプランとバッファを保持する。変換は倍精度で最大2²⁶画素。FFTの出力は行優先の全複素スペクトル。DCT-IIは偶奇の並べ替えと複素FFT、位相補正、直交正規化を用いる。逆変換は最終引数 true。GPUを明示選択するAPIで、DLLがない場合は例外になる。
 
-ORBは単色 Mat8、最大2²⁴画素、最大65,535点。CUDAでピラミッド、FAST-9、非極大抑制、平滑化、重心・向き、256ビット記述子、双方向のハミング距離探索を処理する。圧縮した候補の上位選択と相互最近傍の最終判定はホスト側。D版と同じサンプリングパターンを渡し、同点は走査順で処理する。OpenCVの記述子とは混用しない。CPUはスコアの度数表で順位を決め、対応CPUではPOPCNTを使う。
+ORBは単色 Mat8、最大2²⁴画素、最大65,535点。CUDAでピラミッド、FAST-9、非極大抑制、平滑化、重心・向き、256ビット記述子、双方向のハミング距離探索を処理する。現行版では [stageOrb と pairOrb](device.md) で順位付けと相互最近傍の判定までGPUに保持できる。従来の配列APIは結果をホストに返す。D版と同じサンプリングパターンを渡し、同点は走査順で処理する。OpenCVの記述子とは混用しない。CPUはスコアの度数表で順位を決め、対応CPUではPOPCNTを使う。
 
-## 測定条件
+## df13849 時点の測定条件
+
+最新の [OpenCV CUDA版との比較](device.md) も参照。
 
 Windows x64、Core i7-13700KF、RTX 4070 Ti、LDC 1.43.0、CUDA 13.2、OpenCV 4.12.0 CPU版。CPUは1スレッド設定。旧D版は eb75c0c を同じベンチマークで再ビルドした。別実行のため負荷変動を含む。1回準備後7回の中央値、単位ms。CUDAにはホストとGPUの往復転送を含め、初回のプラン構築を除く。Dの2次元CPU変換は毎回プランを構築する。精度照合は時間外。CSVはµs、対象外の欄は0。
 
@@ -95,7 +97,7 @@ x64 MSVC開発シェルに LDC、nvcc、FFmpeg CLI、vcpkg の libpng、OpenCV�
 
 ```powershell
 New-Item -ItemType Directory -Force build
-nvcc --use-local-env -arch=native -std=c++17 -O3 --fmad=false -shared native/accelerate.cu -lcufft -o build/kiri_accel.dll
+nvcc --use-local-env -Xcompiler=/Zc:preprocessor -arch=native -std=c++17 -O3 --fmad=false -shared native/accelerate.cu -lcufft -o build/kiri_accel.dll
 ./benchmarks/vision_gpu.ps1 -Clips $Clips
 ./benchmarks/vision_gpu.ps1 -Previous
 ./benchmarks/decode.ps1 "$Clips/bear.mp4"

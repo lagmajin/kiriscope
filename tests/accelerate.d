@@ -11,6 +11,12 @@ void main(){
         auto a=Mat64f(w,h);
         auto z=new SpectrumValue[w*h];
         foreach(i,ref p;a.pixels){p=double(i%19)/19;z[i]=SpectrumValue(p,p/3);}
+        auto v=new float[2*w*h];
+        foreach(i,x;z){v[2*i]=cast(float)x.re;v[2*i+1]=cast(float)x.im;}
+        auto original=v.dup;
+        gpu.fft32InPlace(v,w,h);
+        gpu.fft32InPlace(v,w,h,true);
+        foreach(j,x;v)enforce(abs(x-original[j])<0.00001);
         auto cpu=a.dct2(),dev=gpu.dct2(a),back=gpu.dct2(dev,true);
         auto f=z.dup,g=z.dup;
         fft2InPlace(f,w,h);
@@ -37,5 +43,14 @@ void main(){
     enforce(diff<=2);
     foreach(mutual;[false,true])
         enforce(matchOrb(p,q,mutual)==gpu.matchOrb(p,q,mutual));
+    gpu.stageOrb(0,a);
+    gpu.stageOrb(1,a,333);
+    gpu.pairOrb();
+    auto matches=gpu.readMatches();
+    enforce(matches.length>100 && matches==matchOrb(gpu.readPoints(0),gpu.readPoints(1),true,64));
+    auto empty=Mat8(96,96);
+    gpu.stageOrb(1,empty);
+    gpu.pairOrb();
+    enforce(!gpu.readMatches().length);
     writeln("accelerator passed");
 }

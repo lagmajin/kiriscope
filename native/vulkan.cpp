@@ -230,7 +230,7 @@ struct Device {
   }
 
   void dispatch(Buffer &src, Buffer &dst, Request &r) {
-    auto bytes = r.bytes();
+    auto bytes = r.op==13 ? VK_WHOLE_SIZE : r.bytes();
     uint w = r.w, h = r.h, sobel = r.sobel, level = r.level;
     if(r.op!=11)begin();
     vk::DescriptorBufferInfo a(*src.buffer, 0, bytes), b(*dst.buffer, 0, bytes);

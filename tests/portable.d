@@ -1,0 +1,43 @@
+import kiriscope;
+import kiriscope.portable;
+import kiriscope.compute : Backend;
+import std.exception : enforce;
+import std.math : abs;
+import std.stdio;
+void main(){
+    foreach(b;[Backend.vulkan,Backend.directX12]){
+        auto g=new PortableVision(b,b==Backend.vulkan?"build/kiri_vk.dll":"build/kiri_dx12.dll");
+        scope(exit)g.close();
+        writeln(b);
+        foreach(w;[1,5,16,39,127,320]){
+            int h=w==1?1:15;
+            auto a=Mat64f(w,h);
+            auto z=new SpectrumValue[w*h];
+            foreach(i,ref x;a.pixels){x=(i%47)/47.;z[i]=SpectrumValue(x,x/5);}
+            auto original=z.dup,cpu=z.dup;
+            fft2InPlace(cpu,w,h);
+            g.fft2InPlace(z,w,h);
+            foreach(i,v;z)enforce(abs(v.re-cpu[i].re)+abs(v.im-cpu[i].im)<0.005,"FFT");
+            g.fft2InPlace(z,w,h,true);
+            auto d=g.dct2(a),expected=dct2(a),t=g.dct2(d,true);
+            foreach(i,v;z){
+                enforce(abs(v.re-original[i].re)+abs(v.im-original[i].im)<1e-4,"inverse");
+                enforce(abs(d.pixels[i]-expected.pixels[i])<1e-4,"DCT");
+                enforce(abs(t.pixels[i]-a.pixels[i])<1e-4,"IDCT");
+            }
+        }
+        auto src=Mat8(321,211);
+        uint seed=1;
+        foreach(ref p;src.pixels){seed=1664525*seed+1013904223;p=cast(ubyte)(seed>>24);}
+        auto a=detectOrb(src),p=g.detectOrb(src);
+        enforce(a.length==p.length && p.length>100);
+        int diff;
+        foreach(i,v;p){
+            enforce(a[i].x==v.x && a[i].y==v.y && a[i].score==v.score);
+            if(a[i].bits!=v.bits)diff++;
+        }
+        writeln("descriptor differences ",diff,"/",p.length);
+        enforce(diff<20);
+        enforce(g.matchOrb(a,p)==matchOrb(a,p));
+    }
+}

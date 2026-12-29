@@ -82,3 +82,65 @@ final class ResidentDecoder {
         plugin.close();
     }
 }
+
+import kiriscope.mat : Mat32f;
+
+enum NvTarget { directX11, directX12 }
+
+/// Borrowed NVDEC mapping and DirectX RGBA32F texture until next() or close().
+/// Pitch is in bytes. P016 contains the ten most significant bits.
+struct NvFrame {
+    int width,height,bits,primaries,transfer,matrix,fullRange,pitch;
+    long microseconds;
+    const(void)* luma;
+    void* texture;
+}
+
+/// Progressive AVC/HEVC 4:2:0. Use one thread on the same CUDA device.
+final class NvBridge {
+    private alias Open=extern(C) void* function(const(char)*,int,char*);
+    private alias Next=extern(C) int function(void*,NvFrame*,char*);
+    private alias Read=extern(C) int function(void*,float*);
+    private alias Render=extern(C) int function(void*);
+    private Render render;
+    private alias Release=extern(C) void function(void*);
+    private NativePlugin plugin;
+    private void* state;
+    private Release release;
+    private Next advance;
+    private Read read;
+    private NvFrame current;
+    this(string library,string file,NvTarget target=NvTarget.directX11){
+        enforce(file.length && !file.canFind(char(0)));
+        plugin=new NativePlugin(library);
+        scope(failure)plugin.close();
+        release=plugin.symbol!Release("kiri_nv_close");
+        advance=plugin.symbol!Next("kiri_nv_next");
+        render=plugin.symbol!Render("kiri_nv_render");
+        read=plugin.symbol!Read("kiri_nv_read");
+        char[512] error;
+        state=plugin.symbol!Open("kiri_nv_open")(file.absolutePath.toStringz,target,error.ptr);
+        enforce(state !is null,error.ptr.fromStringz.idup);
+    }
+    bool next(ref NvFrame frame){
+        enforce(state !is null);
+        current=NvFrame.init;frame=current;
+        char[512] error;
+        int rc=advance(state,&current,error.ptr);
+        enforce(rc>=0,error.ptr.fromStringz.idup);
+        frame=current;
+        return rc!=0;
+    }
+    /// Recompute the shared texture without decoding or advancing.
+    void refresh(){enforce(state && current.texture && !render(state));}
+    Mat32f download(){
+        enforce(state && current.texture);
+        auto image=Mat32f(current.width,current.height,4);
+        enforce(!read(state,image.pixels.ptr),"DirectX readback failed");
+        return image;
+    }
+    void close(){
+        if(state !is null)release(state);
+        state=null;plugin.close();
+    }
+}

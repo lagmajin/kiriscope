@@ -1,0 +1,57 @@
+import kiriscope;
+import std.math : abs,pow,exp,isFinite;
+import std.algorithm : max,clamp;
+import std.stdio;
+import std.exception : enforce;
+double decode(double x,int transfer){
+    x=clamp(x,0.,1.);
+    if(transfer==18)return x<=.5?x*x/3:(exp((x-.55991073)/.17883277)+.28466892)/12;
+    double p=pow(x,32./2523);
+    return pow(max(0.,p-3424./4096)/(2413./128-2392./128*p),16384./2610);
+}
+void main(string[] args){
+    auto orb=new CudaVision("build/kiri_accel.dll");
+    scope(exit)orb.close();
+    if(args.length>1){
+        auto video=new NvBridge("build/kiri_nv.dll",args[1]);
+        scope(exit)video.close();
+        NvFrame f;
+        foreach(i;0..2){
+            enforce(video.next(f) && f.bits==8 && f.luma && f.texture);
+            orb.stageDeviceOrb(i,f.luma,f.pitch,f.width,f.height);
+            enforce(orb.readPoints(i).length>0);
+        }
+        orb.pairOrb();
+        writeln("direct NVDEC matches ",orb.readMatches.length);
+    }
+    foreach(target;[NvTarget.directX11,NvTarget.directX12])foreach(transfer;[16,18]){
+        auto file=transfer==16?"build/smpte2084.mp4":"build/arib-std-b67.mp4";
+        auto video=new NvBridge("build/kiri_nv.dll",file,target);
+        scope(exit)video.close();
+        NvFrame f;
+        int count;
+        double worst=0;
+        long pts=long.min;
+        while(video.next(f)){
+            if(!count)writeln(target," ",f.width,"x",f.height," transfer ",f.transfer);
+            enforce(f.primaries==9 && f.matrix==9 && f.transfer==transfer && f.bits==10 &&
+                    f.width==3840 && f.height==2160 && f.microseconds>pts && !f.fullRange);
+            pts=f.microseconds;
+            auto image=video.download();
+            foreach(y;0..3)foreach(x;0..16){
+                double Y=((x+count)%16)*58/876.,U=(y-1)*64/896.,V=(1-y)*48/896.;
+                double R=Y+1.4746*V,B=Y+1.8814*U,G=(Y-.2627*R-.0593*B)/.678;
+                auto row=image.row(y*720+360);
+                int j=4*(x*240+120);
+                foreach(k,v;[R,G,B]){
+                    enforce(isFinite(row[j+k]));
+                    worst=max(worst,abs(row[j+k]-decode(v,transfer)));
+                }
+                enforce(row[j+3]==1);
+            }
+            count++;
+        }
+        writeln("frames ",count," max ",worst);
+        enforce(count==8 && worst<0.0002);
+    }
+}

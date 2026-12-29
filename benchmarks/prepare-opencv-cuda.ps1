@@ -12,7 +12,7 @@ $header="modules/cudev/include/opencv2/cudev/ptr2d/zip.hpp"
 curl.exe -fsSL "https://raw.githubusercontent.com/opencv/opencv_contrib/08f346f8c1e5a867c19c558b9544a45067346442/$header" -o "build/extra/$header"
 cmake -S build/cvsrc -B build/cvgpu -G Ninja -DCMAKE_BUILD_TYPE=Release `
     "-DOPENCV_EXTRA_MODULES_PATH=$PWD/build/extra/modules" `
-    "-DBUILD_LIST=cudev,core,imgproc,cudaarithm,cudafilters,cudaimgproc" `
+    "-DBUILD_LIST=cudev,core,imgproc,cudaarithm,cudafilters,cudaimgproc,cudafeatures2d,cudawarping,features2d,flann" `
     -DWITH_CUDA=ON -DCUDA_ARCH_BIN=8.9 -DCUDA_ARCH_PTX= -DWITH_CUDNN=OFF `
     -DWITH_IPP=OFF -DWITH_OPENCL=OFF -DWITH_ITT=OFF -DBUILD_TESTS=OFF `
     -DBUILD_PERF_TESTS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_opencv_apps=OFF `

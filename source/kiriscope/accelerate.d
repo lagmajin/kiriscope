@@ -46,9 +46,20 @@ final class CudaVision {
     private alias Transform=extern(C) int function(void*,void*,int,int,int,int);
     private alias Detect=extern(C) int function(void*,const(ubyte)*,int,int,OrbPoint*,int,int,int,const(void)*);
     private alias Nearest=extern(C) int function(void*,const(OrbPoint)*,int,const(OrbPoint)*,int,uint*);
+    private alias Stage=extern(C) int function(void*,int,const(void)*,int,int,int,int,int,int,const(void)*,int);
+    private alias Pair=extern(C) int function(void*,int);
+    private alias Points=extern(C) int function(void*,int,OrbPoint*,int);
+    private alias Results=extern(C) int function(void*,uint*,int);
+    private Stage stage;
+    private Pair pair;
+    private Points points;
+    private Results results;
+    private int[2] limits;
     private NativePlugin plugin;
     private void* session;
     private Release release;
+    private alias FFT32=extern(C) int function(void*,float*,int,int,int);
+    private FFT32 single;
     private Transform transform;
     private Detect detect;
     private Nearest nearest;
@@ -59,9 +70,14 @@ final class CudaVision {
         plugin=new NativePlugin(library);
         scope(failure)plugin.close();
         release=plugin.symbol!Release("kiri_accel_close");
+        single=plugin.symbol!FFT32("kiri_fft32");
         transform=plugin.symbol!Transform("kiri_transform");
         detect=plugin.symbol!Detect("kiri_orb");
         nearest=plugin.symbol!Nearest("kiri_nearest");
+        stage=plugin.symbol!Stage("kiri_orb_stage");
+        pair=plugin.symbol!Pair("kiri_orb_pair");
+        points=plugin.symbol!Points("kiri_orb_points");
+        results=plugin.symbol!Results("kiri_orb_results");
         session=plugin.symbol!Open("kiri_accel_open")();
         enforce(session !is null);
     }
@@ -73,16 +89,54 @@ final class CudaVision {
         enforce(session && w>0 && h>0 && long(w)*h==data.length);
         enforce(!transform(session,data.ptr,w,h,0,inverse),"cuFFT failed");
     }
+    /// Interleaved real/imaginary components in row-major order.
+    void fft32InPlace(float[] pairs,int w,int h,bool inverse=false){
+        enforce(session && w>0 && h>0 && long(w)*h*2==pairs.length);
+        enforce(!single(session,pairs.ptr,w,h,inverse),"Single precision cuFFT failed");
+    }
     Mat64f dct2(const Mat64f src,bool inverse=false){
         enforce(session && !src.empty && src.channels==1);
         auto dst=src.clone();
         enforce(!transform(session,dst.pixels.ptr,dst.width,dst.height,1,inverse),"CUDA DCT failed");
         return dst;
     }
+    private void stageInput(int slot,const(void)* src,int pitch,int w,int h,int limit,int levels,int threshold,bool device){
+        enforce(session && (slot==0 || slot==1) && src && w>0 && h>0 && pitch>=w);
+        enforce(!stage(session,slot,src,pitch,w,h,limit,levels,threshold,pattern.ptr,device),"ORB staging failed");
+        limits[slot]=limit;
+    }
+    void stageOrb(int slot,const Mat8 src,int limit=500,int levels=4,int threshold=20){
+        enforce(!src.empty && src.channels==1 && src.stride<=int.max);
+        stageInput(slot,src.row(0).ptr,cast(int)src.stride,src.width,src.height,limit,levels,threshold,false);
+    }
+    /// Device pointer on the current CUDA context. Keep alive through completion.
+    void stageDeviceOrb(int slot,const(void)* src,int pitch,int w,int h,int limit=500,int levels=4,int threshold=20){
+        stageInput(slot,src,pitch,w,h,limit,levels,threshold,true);
+    }
+    void pairOrb(int maxDistance=64){
+        enforce(session && !pair(session,maxDistance),"Stage both ORB slots before pairing");
+    }
+    OrbPoint[] readPoints(int slot){
+        enforce(session && (slot==0 || slot==1) && limits[slot]>0);
+        auto data=new OrbPoint[limits[slot]];
+        int n=points(session,slot,data.ptr,limits[slot]);
+        enforce(n>=0 && n<=data.length);
+        return data[0..n];
+    }
+    BinaryMatch[] readMatches(){
+        enforce(session && limits[0]>0);
+        auto data=new uint[2*limits[0]];
+        int n=results(session,data.ptr,limits[0]);
+        enforce(n>=0 && n<=limits[0],"Call pairOrb first");
+        auto matches=new BinaryMatch[n];
+        foreach(i,ref m;matches)m=BinaryMatch(data[2*i],data[2*i+1]&65535,cast(int)(data[2*i+1]>>16));
+        return matches;
+    }
     OrbPoint[] detectOrb(Mat8 src,int limit=500,int levels=4,int threshold=20){
         enforce(session && !src.empty && src.channels==1 && limit>0 && limit<=65535);
         if(!src.continuous)src=src.clone();
         auto pts=new OrbPoint[limit];
+        limits[0]=limit;
         int n=detect(session,src.pixels.ptr,src.width,src.height,pts.ptr,limit,levels,threshold,pattern.ptr);
         enforce(n>=0 && n<=limit,"CUDA ORB failed");
         return pts[0..n];
