@@ -10,10 +10,15 @@ __device__ float encodeHdr(float x,int transfer){
     float p=powf(x,2610.f/16384);
     return powf((3424.f+2413.f*32*p)/(4096.f+2392.f*32*p),2523.f/32);
 }
+template<bool DirectPQ=false>
 __global__ void pack420(cudaSurfaceObject_t image,unsigned short* out,int stride,int w,int h,int transfer,
                         Metadata meta,DisplayConfig config,const float3* cube,int edge){
     int x=2*(blockIdx.x*blockDim.x+threadIdx.x),y=2*(blockIdx.y*blockDim.y+threadIdx.y);
     if(x>=w||y>=h)return;
+    if constexpr(DirectPQ){
+        image=0;meta.bits=10;meta.matrix=9;meta.full=0;meta.transfer=transfer=16;
+        config.mode=0;cube=nullptr;edge=0;
+    }
     float kr=transfer==1?.2126f:.2627f,kb=transfer==1?.0722f:.0593f;
     float cb=0,cr=0;
     #pragma unroll
@@ -202,7 +207,11 @@ struct Hevc {
                 check(cudaMemcpy2DAsync(slot.pixels,slot.pitch,s->meta.luma,s->meta.pitch,
                     size_t(width)*2,height+height/2,cudaMemcpyDeviceToDevice,0));
             }
-        }else pack420<<<dim3((width+31)/32,(height+31)/32),dim3(16,16)>>>(s->direct?0:s->shared.surface,slot.pixels,int(slot.pitch/2),width,height,transfer,s->meta,s->color,s->cube,s->edge);
+        }else if(s->direct && transfer==16 && !s->cube && !s->meta.full &&
+                 s->meta.matrix==9 && s->meta.bits==10){
+            pack420<true><<<dim3((width+63)/64,(height+15)/16),dim3(32,8)>>>(
+                0,slot.pixels,int(slot.pitch/2),width,height,transfer,s->meta,s->color,nullptr,0);
+        }else pack420<false><<<dim3((width+31)/32,(height+31)/32),dim3(16,16)>>>(s->direct?0:s->shared.surface,slot.pixels,int(slot.pitch/2),width,height,transfer,s->meta,s->color,s->cube,s->edge);
         check(cudaGetLastError());
         // The next conversion uses the same stream, so texture reuse stays ordered.
         slot.deferred=background && defer;

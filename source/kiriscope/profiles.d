@@ -170,6 +170,8 @@ final class CudaCubeEvaluator {
         state=dll.symbol!Open("kiri_de00_open")();
         enforce(state !is null);
     }
+    /// Estimate cold CPU cost from a prefix. Zero requests full calibration.
+    uint calibrationSamples=512;
     void resetTimings(){plans=null;}
     void close(){
         closed=true;
@@ -187,7 +189,16 @@ final class CudaCubeEvaluator {
         bool trial=state && (!plan || plan.uses>=32);
         auto timer=StopWatch(AutoStart.yes);
         long cpuNs;
-        if(trial || !state || !plan.cuda){
+        size_t prefix=size_t(calibrationSamples)*3;
+        bool estimate=trial && !plan && prefix && probes.length/4>=prefix;
+        if(estimate){
+            // Estimate time only. A prefix can never establish acceptance.
+            CubeChoice sample;
+            evaluateCube(c,probes[0..prefix],truth[0..prefix],sample,metric,meanLimit,peakLimit,false,null);
+            cpuCalls++;
+            cpuNs=cast(long)(timer.peek.total!"nsecs"*(double(probes.length)/prefix));
+        }
+        if(!estimate && (trial || !state || !plan.cuda)){
             evaluateCube(c,probes,truth,result,metric,meanLimit,peakLimit,prune,null);
             cpuCalls++;
             cpuNs=timer.peek.total!"nsecs";
@@ -202,7 +213,7 @@ final class CudaCubeEvaluator {
         catch(Exception e){
             fallbackReason=e.msg;
             release(state);state=null;dll.close();plans=null;
-            if(!trial){
+            if(!trial || estimate){
                 evaluateCube(c,probes,truth,result,metric,meanLimit,peakLimit,prune,null);
                 cpuCalls++;
             }
@@ -212,6 +223,17 @@ final class CudaCubeEvaluator {
         bool closeCall=abs(device.meanError-meanLimit)<=1e-6 || abs(device.peakError-peakLimit)<=1e-6;
         if(trial){
             calibrations++;
+            if(estimate){
+                bool preferGPU=!closeCall && gpuNs<cpuNs*.95;
+                if(plans.length>=256)plans=null;
+                plans[key]=Plan(preferGPU,0,gpuNs);
+                if(preferGPU){result=device;gpuCalls++;}
+                else{
+                    evaluateCube(c,probes,truth,result,metric,meanLimit,peakLimit,prune,null);
+                    cpuCalls++;
+                }
+                return;
+            }
             bool same=(result.meanError<=meanLimit && result.peakError<=peakLimit)==
                       (device.meanError<=meanLimit && device.peakError<=peakLimit);
             if(plans.length>=256)plans=null;

@@ -203,4 +203,87 @@ void video(){
     }
     enforce(peak<=3);
 }
-void main(string[] args){if(args.length>1 && args[1]=="video")video();else if(args.length>1)tracks(true,args[1]=="probe");else{tracks(false);video();}}
+void natural(string root,bool restart){
+    enum w=512,h=288,n=w*h;
+    auto log=File(restart?"build/natural_lost.csv":"build/natural.csv","w");
+    log.writeln("clip,method,us,initial,on_object,off_object,recovered_on,recovered_off,window_on,window_off,window_total_on,window_total_off");
+    auto ctx=Context.open(Backend.cuda,lib);
+    scope(exit)ctx.close();
+    foreach(name;["bmx-trees","libby"]){
+        auto raw=cast(ubyte[])read("build/"~name~".gray");
+        auto first=Mat8.wrap(raw[0..w*h],w,h);
+        auto next=Mat8(w,h);
+        auto masks=cast(ubyte[])read(root~"/"~name~".multi");
+        enforce(masks.length==2*raw.length);
+        foreach(mode;[1,3,4,5,6,7,8,2]){
+            auto refImpl=mode==2?seqOpen():null;
+            scope(exit)if(refImpl)seqClose(refImpl);
+            auto anchored=mode==2?null:new CudaAnchorFlow(ctx,accel,first);
+            scope(exit)if(anchored !is null)anchored.close();
+            if(mode>=3){
+                anchored.partialInterval=mode;
+                anchored.localRestart=restart;
+            }
+            Point[] origin;
+            auto tmp=new float[1500];
+            AnchorConsensus gate;
+            if(anchored !is null)origin=anchored.origins.dup;
+            else{
+                enforce(refImpl !is null);
+                int size=seqStep(refImpl,0,w,h,first.pixels.ptr,tmp.ptr);
+                enforce(size>=8);
+                foreach(i;0..size)origin~=Point(tmp[3*i],tmp[3*i+1]);
+                gate=AnchorConsensus(origin);gate.retain(first);
+            }
+            auto outFlow=new FlowResult[origin.length],matched=outFlow.dup;
+            void step(int op,FlowResult[] dest){
+                enforce(seqStep(refImpl,op,w,h,next.pixels.ptr,tmp.ptr)==origin.length);
+                foreach(i,ref p;dest)p=FlowResult(Point(tmp[3*i],tmp[3*i+1]),0,tmp[3*i+2]!=0);
+            }
+            long ns;int searches,reseeds;
+
+            bool inside(Point p,size_t frame){
+                int x=cast(int)round(p.x),y=cast(int)round(p.y);
+                return x>=0 && y>=0 && x<w && y<h && masks[frame*2*n+y*w+x]!=0;
+            }
+            int initial,onTarget,offTarget,back,bad,win,miss,totalOn,totalOff;
+            auto missing=new int[origin.length];
+            foreach(p;origin)initial+=inside(p,0);
+            foreach(i;1..raw.length/n){
+                next.pixels[]=raw[i*n..i*n+n];
+                auto timer=StopWatch(AutoStart.yes);
+                if(anchored !is null)anchored.advance(next,outFlow);
+                else{
+                    step(1,outFlow);
+                    if(gate.needsAnchor(outFlow,next)){
+                        ++searches;step(2,matched);
+                        bool restored=gate.restore(outFlow,matched,next);
+                        if(restored || gate.suspended){
+                            if(restored)++reseeds;
+                            foreach(j,p;gate.seeds()){
+                                tmp[3*j]=cast(float)p.x;tmp[3*j+1]=cast(float)p.y;
+                            }
+                            step(restored?3:4,null);
+                        }
+                    }
+                }
+                ns+=timer.peek.total!"nsecs";
+
+                foreach(j,p;outFlow)if(inside(origin[j],0)){
+                    if(!p.found){++missing[j];continue;}
+                    bool ok=inside(p.position,i);
+                    onTarget+=ok;offTarget+=!ok;
+                    if(missing[j]>=2){back+=ok;bad+=!ok;}
+                    // Eight frames after local minima in annotated visible area.
+                    if(name=="bmx-trees" ? (i>17 && i<=25)||(i>68 && i<=76) : i>34 && i<=42){
+                        totalOn+=ok;totalOff+=!ok;
+                        if(missing[j]>=2){win+=ok;miss+=!ok;}
+                    }
+                    missing[j]=0;
+                }
+            }
+            log.writefln("%s,%d,%.2f,%d,%d,%d,%d,%d,%d,%d,%d,%d",name,mode,ns/1000./(raw.length/n-1),initial,onTarget,offTarget,back,bad,win,miss,totalOn,totalOff);
+        }
+    }
+}
+void main(string[] args){if(args.length==3 && args[1]=="natural"){natural(args[2],false);natural(args[2],true);return;}if(args.length>1 && args[1]=="video")video();else if(args.length>1)tracks(true,args[1]=="probe");else{tracks(false);video();}}

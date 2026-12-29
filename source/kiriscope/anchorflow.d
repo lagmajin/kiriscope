@@ -203,6 +203,22 @@ struct AnchorConsensus {
         lost=false;
         return true;
     }
+    /// Recover individual missing seeds by nearby agreeing descriptor pairs.
+    uint revive(FlowResult[] flow,const(FlowResult)[] hits){
+        enforce(flow.length==origin.length && hits.length==flow.length);
+        uint added;
+        foreach(i,ref p;flow)if(!p.found && hits[i].found){
+            foreach(j,q;hits)if(j!=i && q.found){
+                auto a=origin[i].x-origin[j].x,b=origin[i].y-origin[j].y;
+                if(a*a+b*b<36 || a*a+b*b>1600)continue;
+                auto x=hits[i].position.x-q.position.x-a,y=hits[i].position.y-q.position.y-b;
+                if(x*x+y*y>9)continue;
+                p=hits[i];active[i]=true;positions[i]=p.position;++added;
+                break;
+            }
+        }
+        return added;
+    }
     bool suspended() const {return lost;}
     const(Point)[] seeds() const {return positions;}
 }
@@ -216,6 +232,11 @@ final class CudaAnchorFlow {
     private int w,h,limit;
     private Point[] first;
     uint searches,reseeds;
+    /// Optional descriptor refresh for partial occlusions. Zero disables it.
+    uint partialInterval;
+    /// Also allow local votes to restart after a complete loss of LK support.
+    bool localRestart;
+    private uint sinceRefresh;
     this(Context ctx,string accelerator,const Mat8 image,int maxPoints=500,uint interval=30,bool verifyPatches=true,bool similarityRecovery=true){
         enforce(maxPoints>=8 && maxPoints<=4096 && interval);
         gpu=new CudaVision(accelerator);
@@ -237,7 +258,9 @@ final class CudaAnchorFlow {
                 frame.continuous && flow.length==first.length);
         lk.advance(frame.pixels);
         lk.download(flow);
-        if(!gate.needsAnchor(flow,frame))return;
+        bool full=gate.needsAnchor(flow,frame);
+        if(!full && (!partialInterval || ++sinceRefresh<partialInterval))return;
+        sinceRefresh=0;
         ++searches;
         gpu.stageOrb(1,frame,limit);
         gpu.pairOrb(48);
@@ -246,6 +269,22 @@ final class CudaAnchorFlow {
         foreach(m;gpu.readMatches()){
             auto p=points[m.train];
             matches[m.query]=FlowResult(Point(p.x,p.y),double.nan,true);
+        }
+        if(full && localRestart && gate.suspended){
+            // Require several locally verified seeds before resuming a lost track.
+            auto candidate=gate;
+            candidate.positions=gate.positions.dup;
+            candidate.active=new bool[flow.length];
+            if(candidate.revive(flow,matches)>=6){
+                gate=candidate;gate.lost=false;gate.age=0;
+                lk.resetPoints(gate.seeds());++reseeds;
+                return;
+            }
+            flow[]=FlowResult.init;
+        }
+        if(!full){
+            if(gate.revive(flow,matches)){lk.resetPoints(gate.seeds());++reseeds;}
+            return;
         }
         if(gate.restore(flow,matches,frame)){
             lk.resetPoints(gate.seeds());
@@ -287,4 +326,18 @@ unittest{
     foreach(i,p;flow)assert(p.found==(i!=4));
     foreach(i,ref p;flow)p=FlowResult(Point(20+i*33,500-i*10),0,false);
     assert(gate.needsAnchor(flow) && gate.suspended);
+}
+
+unittest{
+    Point[8] seed;
+    foreach(i,ref p;seed)p=Point(10*i,20);
+    auto gate=AnchorConsensus(seed);
+    FlowResult[8] hits,flow;
+    hits[0]=FlowResult(Point(5,24),0,true);
+    hits[1]=FlowResult(Point(15,24),0,true);
+    hits[2]=FlowResult(Point(210,90),0,true);
+    flow[0]=FlowResult(Point(4,24),0,true);
+    assert(gate.revive(flow,hits)==1);
+    assert(flow[0].position.x==4 && flow[1].found && !flow[2].found);
+    assert(gate.seeds[1].x==15 && !gate.revive(flow,hits));
 }

@@ -188,7 +188,7 @@ void pairedFFT(){
         input[2*i]=(seed>>8)/16777216.0f;input[2*i+1]=0;
     }
     auto log=File("build/paired_fft.csv","w");
-    log.writeln("backend,rep,previous_us,five_us,triple_us,current_us,opencv_us");
+    log.writeln("backend,rep,previous_us,five_us,fused_us,fused_five_us,opencv_us");
     foreach(engine;[Backend.vulkan,Backend.directX12]){
         auto g=new PortableVision(engine,lib(engine));scope(exit)g.close();
         foreach(rep;0..22){
@@ -199,7 +199,7 @@ void pairedFFT(){
                     t[4]=spectralRef(w,h,input.ptr,null,gold.ptr);
                     enforce(t[4]>0);
                 }else{
-                    g.radixFive=(mode&1)!=0;g.tripleTranspose=(mode&2)!=0;
+                    g.radixFive=(mode&1)!=0;g.fuseFirstStage=(mode&2)!=0;
                     g.stageSpectrum(input,w,h);
                     t[mode]=timed({g.residentFFT();g.residentFFT(true);});
                 }

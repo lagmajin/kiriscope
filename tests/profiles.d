@@ -73,6 +73,8 @@ void main(string[] args){
         auto fallback=new CudaCubeEvaluator("build/missing-evaluator.dll",true);
         scope(exit)fallback.close();
         enforce(fallback.fallbackReason.length);
+        auto coldLog=File("build/de00_cold.csv","w");
+        coldLog.writeln("mean_limit,peak_limit,rep,prefix_samples,ms");
         auto log=File("build/de00_auto.csv","w");
         log.writeln("mean_limit,peak_limit,full_ms,early_ms,gpu_ms,auto_ms,cold_ms,cpu_calls,gpu_calls,calibrations,accepted,edge,mean,peak,mean_delta,peak_delta");
         foreach(pair;[[.2,2.0],[.05,.6],[.03,.4]]){
@@ -95,6 +97,20 @@ void main(string[] args){
                         meanDelta<1e-6 && peakDelta<1e-6 &&
                         c.cube.rgb==reference.cube.rgb && c.cube.remap==reference.cube.remap);
             }
+            foreach(rep;0..6)foreach(order;0..2){
+                tuner.resetTimings();
+                tuner.calibrationSamples=(rep+order)%2 ? 512 : 0;
+                auto clock=StopWatch(AutoStart.yes);
+                auto check=profiles.selectICC(args[1],args[3],pair[0],pair[1],129,
+                    RenderingIntent.relative,samples,metric,true,tuner);
+                coldLog.writefln("%s,%s,%d,%d,%.3f",pair[0],pair[1],rep,tuner.calibrationSamples,
+                    clock.peek.total!"usecs"/1000.);
+                enforce(check.accepted==reference.accepted && check.cube.edge==reference.cube.edge &&
+                        check.cube.rgb==reference.cube.rgb && check.cube.remap==reference.cube.remap &&
+                        abs(check.meanError-reference.meanError)<1e-6 &&
+                        abs(check.peakError-reference.peakError)<1e-6);
+            }
+            tuner.calibrationSamples=512;
             if(pair[0]==.2){
                 auto cpu=profiles.selectICC(args[1],args[3],pair[0],pair[1],129,RenderingIntent.relative,samples,metric,true,fallback);
                 enforce(cpu.cube.rgb==reference.cube.rgb && !fallback.gpuCalls);

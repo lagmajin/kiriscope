@@ -12,9 +12,22 @@ void tiledSpectrum(uint row,uint lane){
     uint parts=1+((level>>2)&65535),part=row%parts;
     row/=parts;
     uint len=(column?h:w)/parts;
-    for(uint k=lane;k<len;k+=256)fftTile[k]=readZ(column?(k*parts+part)*w+row:row*w+k*parts+part);
-    GroupMemoryBarrierWithGroupSync();
     uint span=1,bank=0;
+    // The first radix-four stage has unit twiddles. Store its outputs directly.
+    if(!column && len%4==0 && (level&0x10000000u) && (level&0x80000000u)){
+        span=4;
+        if(lane<len/4){
+            uint start=row*w+lane*parts+part,stepSize=len/4*parts;
+            float2 a=readZ(start),b=readZ(start+stepSize);
+            float2 c=readZ(start+2*stepSize),d=readZ(start+3*stepSize);
+            float2 odd=b-d,rot=(inv?1.0:-1.0)*float2(-odd.y,odd.x);
+            fftTile[4*lane]=(a+c)+(b+d);
+            fftTile[4*lane+1]=(a-c)+rot;
+            fftTile[4*lane+2]=(a+c)-(b+d);
+            fftTile[4*lane+3]=(a-c)-rot;
+        }
+    }else for(uint k=lane;k<len;k+=256)fftTile[k]=readZ(column?(k*parts+part)*w+row:row*w+k*parts+part);
+    GroupMemoryBarrierWithGroupSync();
     [loop]while(span<len){
         uint rem=len/span;
         uint r=rem%2==0?2:(rem%3==0?3:(rem%5==0?5:7));
