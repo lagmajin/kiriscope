@@ -146,13 +146,13 @@ final class NvBridge {
         if(current.texture)refresh();
     }
     /// Start after the first successful next(). Requires DirectX 12 or encodeOnly.
-    void beginEncode(int fpsNum,int fpsDen,int qp=18,int buffers=1){
+    void beginEncode(int fpsNum,int fpsDen,int qp=18,int buffers=1,bool fastPreset=false){
         enforce(buffers>=1 && buffers<=3);
         enforce(state && current.luma && !encoder);
         submit=plugin.symbol!Submit("kiri_hevc_frame");
         finish=plugin.symbol!Finish("kiri_hevc_close");
         char[512] error;
-        encoder=plugin.symbol!Start("kiri_hevc_open")(state,fpsNum,fpsDen,qp,error.ptr);
+        encoder=plugin.symbol!Start(fastPreset?"kiri_hevc_fast":"kiri_hevc_open")(state,fpsNum,fpsDen,qp,error.ptr);
         enforce(encoder !is null,error.ptr.fromStringz.idup);
         capacity=buffers;
         if(buffers>1){

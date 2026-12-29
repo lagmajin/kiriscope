@@ -203,25 +203,31 @@ void video(){
     }
     enforce(peak<=3);
 }
-void natural(string root,bool restart){
+void natural(string root,bool restart,int start=0){
+    import std.conv : to;
     enum w=512,h=288,n=w*h;
-    auto log=File(restart?"build/natural_lost.csv":"build/natural.csv","w");
+    auto log=File(start?"build/key"~start.to!string~".csv":restart?"build/natural_lost.csv":"build/natural.csv","w");
     log.writeln("clip,method,us,initial,on_object,off_object,recovered_on,recovered_off,window_on,window_off,window_total_on,window_total_off");
     auto ctx=Context.open(Backend.cuda,lib);
     scope(exit)ctx.close();
     foreach(name;["bmx-trees","libby"]){
         auto raw=cast(ubyte[])read("build/"~name~".gray");
-        auto first=Mat8.wrap(raw[0..w*h],w,h);
+        if(start && name!="libby")continue;
+        auto first=Mat8.wrap(raw[start*n..start*n+n],w,h);
         auto next=Mat8(w,h);
         auto masks=cast(ubyte[])read(root~"/"~name~".multi");
         enforce(masks.length==2*raw.length);
-        foreach(mode;[1,3,4,5,6,7,8,2]){
+        foreach(mode;[1,3,4,5,6,7,8,9,10,2]){
             auto refImpl=mode==2?seqOpen():null;
             scope(exit)if(refImpl)seqClose(refImpl);
-            auto anchored=mode==2?null:new CudaAnchorFlow(ctx,accel,first);
+            auto anchored=mode==2?null:new CudaAnchorFlow(ctx,accel,mode>=9 && start?Mat8.wrap(raw[0..n],w,h):first);
             scope(exit)if(anchored !is null)anchored.close();
             if(mode>=3){
-                anchored.partialInterval=mode;
+                if(mode>=9){
+                    if(start)CudaAnchorFlow.reanchor(anchored,ctx,accel,first);
+                    anchored.verifySupport(true);
+                }
+                anchored.partialInterval=mode>=9?mode-6:mode;
                 anchored.localRestart=restart;
             }
             Point[] origin;
@@ -248,8 +254,8 @@ void natural(string root,bool restart){
             }
             int initial,onTarget,offTarget,back,bad,win,miss,totalOn,totalOff;
             auto missing=new int[origin.length];
-            foreach(p;origin)initial+=inside(p,0);
-            foreach(i;1..raw.length/n){
+            foreach(p;origin)initial+=inside(p,start);
+            foreach(i;start+1..raw.length/n){
                 next.pixels[]=raw[i*n..i*n+n];
                 auto timer=StopWatch(AutoStart.yes);
                 if(anchored !is null)anchored.advance(next,outFlow);
@@ -269,7 +275,7 @@ void natural(string root,bool restart){
                 }
                 ns+=timer.peek.total!"nsecs";
 
-                foreach(j,p;outFlow)if(inside(origin[j],0)){
+                foreach(j,p;outFlow)if(inside(origin[j],start)){
                     if(!p.found){++missing[j];continue;}
                     bool ok=inside(p.position,i);
                     onTarget+=ok;offTarget+=!ok;
@@ -282,8 +288,8 @@ void natural(string root,bool restart){
                     missing[j]=0;
                 }
             }
-            log.writefln("%s,%d,%.2f,%d,%d,%d,%d,%d,%d,%d,%d,%d",name,mode,ns/1000./(raw.length/n-1),initial,onTarget,offTarget,back,bad,win,miss,totalOn,totalOff);
+            log.writefln("%s,%d,%.2f,%d,%d,%d,%d,%d,%d,%d,%d,%d",name,mode,ns/1000./(raw.length/n-start-1),initial,onTarget,offTarget,back,bad,win,miss,totalOn,totalOff);
         }
     }
 }
-void main(string[] args){if(args.length==3 && args[1]=="natural"){natural(args[2],false);natural(args[2],true);return;}if(args.length>1 && args[1]=="video")video();else if(args.length>1)tracks(true,args[1]=="probe");else{tracks(false);video();}}
+void main(string[] args){if(args.length==3 && args[1]=="keys"){foreach(start;[20,24,26,28,30,32])natural(args[2],true,start);return;}if(args.length==3 && args[1]=="natural"){natural(args[2],false);natural(args[2],true);return;}if(args.length>1 && args[1]=="video")video();else if(args.length>1)tracks(true,args[1]=="probe");else{tracks(false);video();}}

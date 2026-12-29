@@ -93,7 +93,7 @@ struct Hevc {
             "Select Rec.709 output or BT.2020 PQ/HLG source-linear output");
         return s->meta.transfer;
     }
-    void init(Bridge* s,int fpsNum,int fpsDen,int qp){
+    void init(Bridge* s,int fpsNum,int fpsDen,int qp,bool fast=false){
         require(fpsNum>0&&fpsDen>0&&qp>=0&&qp<=51,"Invalid encoder options");
         width=s->meta.width;height=s->meta.height;transfer=profile(s);
         lib=LoadLibraryExW(L"nvEncodeAPI64.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -110,7 +110,7 @@ struct Hevc {
         ok(api.nvEncOpenEncodeSessionEx(&open,&session),"Open session");
         NV_ENC_INITIALIZE_PARAMS config{};
         config.version=NV_ENC_INITIALIZE_PARAMS_VER;
-        config.encodeGUID=NV_ENC_CODEC_HEVC_GUID;config.presetGUID=NV_ENC_PRESET_P3_GUID;
+        config.encodeGUID=NV_ENC_CODEC_HEVC_GUID;config.presetGUID=fast?NV_ENC_PRESET_P1_GUID:NV_ENC_PRESET_P3_GUID;
         config.tuningInfo=NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
         NV_ENC_PRESET_CONFIG preset{};
         preset.version=NV_ENC_PRESET_CONFIG_VER;preset.presetCfg.version=NV_ENC_CONFIG_VER;
@@ -254,6 +254,12 @@ struct Hevc {
         ok(api.nvEncEncodePicture(session,&pic),"Drain encoder");finished=true;
     }
 };
+}
+API void* kiri_hevc_fast(Bridge* s,int num,int den,int qp,char* error){
+    try{
+        require(s && s->dx12,"Select DirectX 12 or encodeOnly");
+        auto e=std::make_unique<Hevc>();e->init(s,num,den,qp,true);return e.release();
+    }catch(const std::exception& e){snprintf(error,512,"%s",e.what());return nullptr;}
 }
 API void* kiri_hevc_open(Bridge* s,int num,int den,int qp,char* error){
     try{

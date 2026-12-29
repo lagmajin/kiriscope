@@ -27,6 +27,8 @@ final class PortableVision {
     bool radixFive=false;
     bool tripleTranspose=true;
     bool fuseFirstStage=true;
+    bool directFinalFive=true;
+    bool optimizeUHD=true;
     bool parallelSelection=true;
     bool transposeColumns=true;
     this(Backend backend,string path){
@@ -46,8 +48,9 @@ final class PortableVision {
         Step[] steps;
         if(cosine)steps~=Step(23,w,h,inverse);
         uint pairedFlag=pairedButterflies?0x80000000u:0;
+        if(directFinalFive)pairedFlag|=0x08000000u;
         if(fuseFirstStage)pairedFlag|=0x10000000u;
-        if(radixFive)pairedFlag|=0x20000000u;
+        if(radixFive || (optimizeUHD && w==3840 && h==2160))pairedFlag|=0x20000000u;
         if(groupedRadices)pairedFlag|=0x40000000u;
         foreach(axis;0..2){
             int n=axis?h:w;

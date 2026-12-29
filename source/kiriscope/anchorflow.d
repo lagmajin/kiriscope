@@ -203,12 +203,16 @@ struct AnchorConsensus {
         lost=false;
         return true;
     }
+    /// Require supporting matches to agree with any surviving LK prediction.
+    bool verifySupport;
     /// Recover individual missing seeds by nearby agreeing descriptor pairs.
     uint revive(FlowResult[] flow,const(FlowResult)[] hits){
         enforce(flow.length==origin.length && hits.length==flow.length);
         uint added;
         foreach(i,ref p;flow)if(!p.found && hits[i].found){
             foreach(j,q;hits)if(j!=i && q.found){
+                if(verifySupport && flow[j].found &&
+                   (flow[j].position.x-q.position.x)^^2+(flow[j].position.y-q.position.y)^^2>9)continue;
                 auto a=origin[i].x-origin[j].x,b=origin[i].y-origin[j].y;
                 if(a*a+b*b<36 || a*a+b*b>1600)continue;
                 auto x=hits[i].position.x-q.position.x-a,y=hits[i].position.y-q.position.y-b;
@@ -232,6 +236,19 @@ final class CudaAnchorFlow {
     private int w,h,limit;
     private Point[] first;
     uint searches,reseeds;
+    void verifySupport(bool enabled){gate.verifySupport=enabled;}
+    /// Start a new ID epoch. Preserve the current session if initialization fails.
+    static void reanchor(ref CudaAnchorFlow current, Context ctx,string accelerator,
+                         const Mat8 frame,int maxPoints=500,uint interval=30){
+        auto next=new CudaAnchorFlow(ctx,accelerator,frame,maxPoints,interval);
+        if(current !is null){
+            next.partialInterval=current.partialInterval;
+            next.localRestart=current.localRestart;
+            next.verifySupport(current.gate.verifySupport);
+            current.close();
+        }
+        current=next;
+    }
     /// Optional descriptor refresh for partial occlusions. Zero disables it.
     uint partialInterval;
     /// Also allow local votes to restart after a complete loss of LK support.
@@ -336,6 +353,9 @@ unittest{
     hits[0]=FlowResult(Point(5,24),0,true);
     hits[1]=FlowResult(Point(15,24),0,true);
     hits[2]=FlowResult(Point(210,90),0,true);
+    gate.verifySupport=true;
+    flow[0]=FlowResult(Point(20,24),0,true);
+    assert(!gate.revive(flow,hits) && !flow[1].found);
     flow[0]=FlowResult(Point(4,24),0,true);
     assert(gate.revive(flow,hits)==1);
     assert(flow[0].position.x==4 && flow[1].found && !flow[2].found);

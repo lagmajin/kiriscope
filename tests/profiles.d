@@ -73,6 +73,8 @@ void main(string[] args){
         auto fallback=new CudaCubeEvaluator("build/missing-evaluator.dll",true);
         scope(exit)fallback.close();
         enforce(fallback.fallbackReason.length);
+        auto comparisons=File("build/reject.csv","w");
+        comparisons.writeln("rep,sparse,ms,mean,peak");
         auto coldLog=File("build/de00_cold.csv","w");
         coldLog.writeln("mean_limit,peak_limit,rep,prefix_samples,ms");
         auto log=File("build/de00_auto.csv","w");
@@ -96,6 +98,21 @@ void main(string[] args){
                 enforce(c.accepted==reference.accepted && c.cube.edge==reference.cube.edge &&
                         meanDelta<1e-6 && peakDelta<1e-6 &&
                         c.cube.rgb==reference.cube.rgb && c.cube.remap==reference.cube.remap);
+            }
+            if(pair[0]==.03){
+                foreach(rep;0..7)foreach(order;0..2){
+                    profiles.sparseScreen=(rep+order)%2!=0;
+                    auto timer=StopWatch(AutoStart.yes);
+                    auto reject=profiles.selectICC(args[1],args[3],pair[0],pair[1],129,
+                        RenderingIntent.relative,samples,metric,true,tuner);
+                    auto ms=timer.peek.total!"usecs"/1000.;
+                    enforce(!reject.accepted && !reject.cube.rgb.length &&
+                            abs(reject.meanError-reference.meanError)<1e-6 &&
+                            abs(reject.peakError-reference.peakError)<1e-6);
+                    if(rep)comparisons.writefln("%d,%s,%.3f,%.10g,%.10g",rep,profiles.sparseScreen,ms,
+                        reject.meanError,reject.peakError);
+                }
+                profiles.sparseScreen=true;
             }
             foreach(rep;0..6)foreach(order;0..2){
                 tuner.resetTimings();

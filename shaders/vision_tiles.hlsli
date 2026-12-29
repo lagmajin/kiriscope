@@ -33,6 +33,19 @@ void tiledSpectrum(uint row,uint lane){
         uint r=rem%2==0?2:(rem%3==0?3:(rem%5==0?5:7));
         if(rem%4==0 && (level&0x80000000u))r=4;
         uint groupSize=r*span;
+        // The last stage reads the completed bank and owns its output indices.
+        if(groupSize==len && !column && (level&0x08000000u) && r==5 && !(level&0x20000000u)){
+            for(uint k=lane;k<len;k+=256){
+                uint base=k%span;
+                float2 v=fftTile[bank+base];
+                [unroll]for(uint q=1;q<5;q++){
+                    float theta=(inv?6.28318530718:-6.28318530718)*float((q*k)%len)/len;
+                    v+=rotatePhase(fftTile[bank+base+q*span],theta);
+                }
+                writeZ(row*w+part*len+k,inv?v/len:v);
+            }
+            return;
+        }
         if(r==4){
             for(uint k=lane;k<len/4;k+=256){
                 uint j=k%span,idx=k/span*groupSize+j;
@@ -65,6 +78,13 @@ void tiledSpectrum(uint row,uint lane){
                 float2 z=.58778525229*(b-e)-.95105651630*(c-d);
                 float2 rot=(inv?1.0:-1.0)*float2(-g.y,g.x);
                 float2 rot2=(inv?1.0:-1.0)*float2(-z.y,z.x);
+                if(groupSize==len && !column && (level&0x08000000u)){
+                    uint outIndex=row*w+part*len+idx;
+                    float2 outputs[5]={a+s+v,m+rot,p+rot2,p-rot2,m-rot};
+                    [unroll]for(uint jOut=0;jOut<5;jOut++)
+                        writeZ(outIndex+jOut*span,inv?outputs[jOut]/len:outputs[jOut]);
+                    continue;
+                }
                 fftTile[1024-bank+idx]=a+s+v;
                 fftTile[1024-bank+idx+span]=m+rot;
                 fftTile[1024-bank+idx+2*span]=p+rot2;
@@ -102,6 +122,7 @@ void tiledSpectrum(uint row,uint lane){
             }
             fftTile[1024-bank+k]=v;
         }
+        if(groupSize==len && r==5 && !column && (level&0x08000000u))return;
         GroupMemoryBarrierWithGroupSync();
         bank=1024-bank;span=groupSize;
     }

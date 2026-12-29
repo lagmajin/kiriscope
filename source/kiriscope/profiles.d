@@ -267,6 +267,29 @@ final class CudaCubeEvaluator {
     }
 }
 
+private int[4] tetra(const ref ColorCube c,const(float)[] probes,size_t p,ref float[3] f){
+    import std.algorithm : swap,min;
+    int n=c.edge;
+    int[3] stride=[1,n,n*n];
+    int start;
+    foreach(a;0..3){
+        float v=probes[p+a]*(n-1);
+        if(c.remap.length){
+            float u=probes[p+a]*128;
+            int k=min(127,cast(int)u);
+            auto m=c.remap[129*a..$];
+            v=m[k]+(u-k)*(m[k+1]-m[k]);
+        }
+        int i=min(n-2,cast(int)v);
+        start+=stride[a]*i;f[a]=v-i;
+    }
+    foreach(i;[0,1,0])if(f[i]<f[i+1]){
+        swap(f[i],f[i+1]);swap(stride[i],stride[i+1]);
+    }
+    int b=start+stride[0],d=b+stride[1];
+    return [start,b,d,d+stride[2]];
+}
+
 // CPU mirror of the four-vertex interpolation used by applyCube.
 private void evaluateCube(const ref ColorCube c,const(float)[] probes,
                           const(float)[] truth,ref CubeChoice choice,CubeMetric metric,
@@ -288,28 +311,13 @@ private void evaluateCube(const ref ColorCube c,const(float)[] probes,
     choice.metric=metric;
     double denominator=metric==CubeMetric.rgb?probes.length:probes.length/3;
     for(size_t p=0;p<probes.length;p+=3){
-        int[3] stride=[1,n,n*n];
         float[3] f;
-        int start;
-        foreach(a;0..3){
-            float v=probes[p+a]*(n-1);
-            if(c.remap.length){
-                float u=probes[p+a]*128;
-                int k=min(127,cast(int)u);
-                auto m=c.remap[129*a..$];
-                v=m[k]+(u-k)*(m[k+1]-m[k]);
-            }
-            int i=min(n-2,cast(int)v);
-            start+=stride[a]*i;f[a]=v-i;
-        }
-        foreach(i;[0,1,0])if(f[i]<f[i+1]){
-            swap(f[i],f[i+1]);swap(stride[i],stride[i+1]);
-        }
-        int b=start+stride[0],d=b+stride[1];
+        auto ids=tetra(c,probes,p,f);
+        int start=ids[0],b=ids[1],d=ids[2];
         float[3] predicted;
         foreach(j;0..3){
             float v=c.rgb[3*start+j]*(1-f[0])+c.rgb[3*b+j]*(f[0]-f[1])+
-                    c.rgb[3*d+j]*(f[1]-f[2])+c.rgb[3*(d+stride[2])+j]*f[2];
+                    c.rgb[3*d+j]*(f[1]-f[2])+c.rgb[3*ids[3]+j]*f[2];
             predicted[j]=v;
             if(metric==CubeMetric.rgb){
                 auto diff=abs(v-truth[p+j]);
@@ -355,6 +363,9 @@ final class ColorProfiles {
     /// largest midpoint error across a 9 x 9 grid of the other two axes.
     ColorCube adaptiveICC(string src,string dst,int size=65,
                           RenderingIntent intent=RenderingIntent.relative){
+        return adaptiveGrid(src,dst,size,intent,true);
+    }
+    private ColorCube adaptiveGrid(string src,string dst,int size,RenderingIntent intent,bool bake){
         import std.math : abs;
         import std.algorithm : max;
         enforce(size>=2 && size<=129);
@@ -401,9 +412,27 @@ final class ColorProfiles {
             result.rgb[idx++]=knots[1][y]/128.0f;
             result.rgb[idx++]=knots[2][z]/128.0f;
         }
-        icc(result.rgb,src,dst,intent);
+        if(bake)icc(result.rgb,src,dst,intent);
         result.validate();
         return result;
+    }
+    /// Screen large candidates using exactly the four vertices per probe.
+    /// Never return a partially transformed cube. Adaptive grids use CPU scoring here.
+    bool sparseScreen=true;
+    private void screen(ref ColorCube c,const(float)[] probes,string src,string dst,RenderingIntent intent){
+        auto offsets=new int[probes.length/3*4];
+        auto batch=new float[offsets.length*3];
+        size_t count;
+        for(size_t p=0;p<probes.length;p+=3){
+            float[3] weights;
+            foreach(i;tetra(c,probes,p,weights)){
+                offsets[count]=3*i;
+                batch[count*3..count*3+3]=c.rgb[3*i..3*i+3];
+                ++count;
+            }
+        }
+        icc(batch,src,dst,intent);
+        foreach(i,j;offsets)c.rgb[j..j+3]=batch[3*i..3*i+3];
     }
     /// First passing candidate by storage size. Error bounds apply to the probes only.
     /// Failure returns no cube and the last measured errors.
@@ -434,6 +463,25 @@ final class ColorProfiles {
             foreach(adaptive;[false,true]){
                 if(adaptive && n==129)continue;
                 ColorCube c;
+                if(sparseScreen && earlyReject && n>=81 && sampleRGB.length<=3*65536 &&
+                   (metric==CubeMetric.de00SRGB || metric==CubeMetric.de00DisplayP3)){
+                    c=adaptive?adaptiveGrid(src,dst,n,intent,false):ColorCube.identity(n);
+                    // Gather both sets before overwriting any input coordinates.
+                    auto combined=probes~sampleRGB;
+                    screen(c,combined,src,dst,intent);
+                    bool last=n==maxEdge && (adaptive || n==129);
+                    // Uniform coordinates need no multiply-add for remapping.
+                    auto scorer=adaptive?null:gpu;
+                    evaluateCube(c,probes,truth,result,metric,meanLimit,peakLimit,!last,scorer);
+                    if(sampleRGB.length && result.meanError<=meanLimit && result.peakError<=peakLimit){
+                        import std.algorithm : max;
+                        CubeChoice measured;
+                        evaluateCube(c,sampleRGB,sampleTruth,measured,metric,meanLimit,peakLimit,!last,scorer);
+                        result.meanError=max(result.meanError,measured.meanError);
+                        result.peakError=max(result.peakError,measured.peakError);
+                    }
+                    if(result.meanError>meanLimit || result.peakError>peakLimit)continue;
+                }
                 if(adaptive)c=adaptiveICC(src,dst,n,intent);
                 else{
                     c=ColorCube.identity(n);
