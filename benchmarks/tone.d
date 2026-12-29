@@ -1,7 +1,7 @@
 import kiriscope;
 import std.stdio,std.exception,std.algorithm,std.math,std.datetime.stopwatch;
 extern(C) void* refBegin();
-extern(C) int refCube(void*,int,float*);
+extern(C) int refCube(void*,int,float*,float*);
 extern(C) void refMatrix(const(float)*);
 extern(C) void refEnd(void*);
 extern(C) double refColor(void*,const(void)*,int,int,int,int,float*);
@@ -23,15 +23,19 @@ void main(string[] args){
         profiles.ocio(basis,"ocio://default","Linear Rec.709 (sRGB)","ACEScg");
         refMatrix(basis.ptr);
     }
-    bool icc=args.length==5 && args[2]=="icc";
+    bool icc=args.length==5 && (args[2]=="icc" || args[2]=="adaptive");
     if(icc){
         auto profiles=new ColorProfiles("build/kiri_profiles.dll");
         scope(exit)profiles.close();
-        auto cube=ColorCube.identity(129);
-        profiles.icc(cube.rgb,args[3],args[4]);
+        ColorCube cube;
+        if(args[2]=="adaptive")cube=profiles.adaptiveICC(args[3],args[4]);
+        else{
+            cube=ColorCube.identity(129);
+            profiles.icc(cube.rgb,args[3],args[4]);
+        }
         b.setDisplay(DisplaySettings(DisplayMode.sRGB));
         b.setCube(cube);
-        enforce(refCube(cv,cube.edge,cube.rgb.ptr)==0);
+        enforce(refCube(cv,cube.edge,cube.rgb.ptr,cube.remap.ptr)==0);
     }
     NvFrame f;
     writeln("frame,kiri_us,opencv_cuda_us,mae_rgb,max_rgb");

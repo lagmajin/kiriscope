@@ -289,14 +289,21 @@ API int kiri_nv_color(Bridge* s,int mode,float white,float peak,float exposure){
 }
 #include "nvencode.cuh"
 
-API int kiri_nv_cube(Bridge* s,const float* host,int edge){
+static int uploadCube(Bridge* s,const float* host,int edge,bool adaptive){
     if(!s||edge<0||edge==1||edge>129||(edge && !host))return -1;
     float3* next=nullptr;
     if(edge){
-        size_t bytes=sizeof(float3)*edge*edge*edge;
+        size_t bytes=sizeof(float3)*edge*edge*edge+(adaptive?387*sizeof(float):0);
         if(cudaMalloc(&next,bytes)!=cudaSuccess)return -1;
         if(cudaMemcpy(next,host,bytes,cudaMemcpyHostToDevice)!=cudaSuccess){cudaFree(next);return -1;}
     }
     if(s->cube)cudaFree(s->cube);
-    s->cube=next;s->edge=edge;return 0;
+    s->cube=next;s->edge=adaptive?-edge:edge;return 0;
+}
+
+API int kiri_nv_cube(Bridge* s,const float* host,int edge){
+    return uploadCube(s,host,edge,false);
+}
+API int kiri_nv_adaptive(Bridge* s,const float* host,int edge){
+    return uploadCube(s,host,edge,true);
 }

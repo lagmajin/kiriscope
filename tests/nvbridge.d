@@ -72,7 +72,7 @@ void main(string[] args){
                 if(mode==DisplayMode.rec709){
                     int capacity=transfer==18?3:1;
                     if(i>=capacity)output.rawWrite(encoder.collectEncode());
-                    encoder.queueEncode();
+                    encoder.queueEncode(i%2==0);
                     if(i+1>=capacity)enforce(collectException(encoder.queueEncode()) !is null);
                     enforce(collectException(encoder.finishEncode()) !is null);
                     if(i==7)foreach(j;0..capacity)output.rawWrite(encoder.collectEncode());

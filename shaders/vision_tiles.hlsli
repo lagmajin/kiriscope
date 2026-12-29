@@ -4,9 +4,12 @@ static const uint POINTS=8208, NEAREST=106512, HIST=114704, PLANES=180240;
 groupshared uint histogram[256];
 groupshared float2 fftTile[2048];
 
+float2 multiplyPhase(float2 z,float2 t){
+    return float2(z.x*t.x-z.y*t.y,z.x*t.y+z.y*t.x);
+}
 void tiledSpectrum(uint row,uint lane){
     bool column=(level&1)!=0,inv=(level&2)!=0;
-    uint parts=1+(level>>2),part=row%parts;
+    uint parts=1+((level>>2)&65535),part=row%parts;
     row/=parts;
     uint len=(column?h:w)/parts;
     for(uint k=lane;k<len;k+=256)fftTile[k]=readZ(column?(k*parts+part)*w+row:row*w+k*parts+part);
@@ -15,8 +18,33 @@ void tiledSpectrum(uint row,uint lane){
     [loop]while(span<len){
         uint rem=len/span;
         uint r=rem%2==0?2:(rem%3==0?3:(rem%5==0?5:7));
+        if(rem%4==0 && (level&0x80000000u))r=4;
         uint groupSize=r*span;
-        for(uint k=lane;k<len;k+=256){
+        if(r==4){
+            for(uint k=lane;k<len/4;k+=256){
+                uint j=k%span,idx=k/span*groupSize+j;
+                float2 t;
+                sincos((inv?1.57079632679:-1.57079632679)*float(j)/span,t.y,t.x);
+                float2 u=multiplyPhase(t,t);
+                float2 a=fftTile[bank+k],b=multiplyPhase(fftTile[bank+k+len/4],t);
+                float2 c=multiplyPhase(fftTile[bank+k+len/2],u);
+                float2 d=multiplyPhase(fftTile[bank+k+3*(len/4)],multiplyPhase(t,u));
+                float2 odd=b-d,rot=(inv?1.0:-1.0)*float2(-odd.y,odd.x);
+                fftTile[1024-bank+idx]=(a+c)+(b+d);
+                fftTile[1024-bank+idx+span]=(a-c)+rot;
+                fftTile[1024-bank+idx+2*span]=(a+c)-(b+d);
+                fftTile[1024-bank+idx+3*span]=(a-c)-rot;
+            }
+        }else if(r==2 && (level&0x80000000u)){
+            // Both outputs share the same rotated second input.
+            for(uint k=lane;k<len/2;k+=256){
+                uint j=k%span,idx=k/span*groupSize+j;
+                float2 a=fftTile[bank+k],b=fftTile[bank+k+len/2];
+                if(j)b=rotatePhase(b,(inv?3.14159265359:-3.14159265359)*float(j)/span);
+                fftTile[1024-bank+idx]=a+b;
+                fftTile[1024-bank+idx+span]=a-b;
+            }
+        }else for(uint k=lane;k<len;k+=256){
             uint j=k%groupSize,base=k/groupSize*span+j%span;
             float2 v=fftTile[bank+base];
             [loop]for(uint q=1;q<r;q++){
@@ -173,6 +201,44 @@ void residentFeatures(uint2 loc,uint groupX,uint lane){
                     dst[base]=j;dst[base+3]=(octave<<8)|s;
                 }
             }
+        }
+    }else if(sobel==42){
+        // One point per workgroup, one binary test per lane.
+        if(groupX>=min(cap,dst[4]) || dst[3]+groupX>=cap)return;
+        uint base=bank+12*(dst[3]+groupX);
+        if(!lane)histogram[0]=dst[base];
+        GroupMemoryBarrierWithGroupSync();
+        uint pos=histogram[0];
+        GroupMemoryBarrierWithGroupSync();
+        if(pos>=n||pos%w<16||pos/w<16||pos%w>=w-16||pos/w>=h-16)return;
+        int2 m=0;
+        for(uint j=lane;j<961;j+=256){
+            int x=int(j%31)-15,y=int(j/31)-15;
+            if(x*x+y*y<=225)m+=int2(x,y)*int(dst[PLANES+pos+y*int(w)+x]);
+        }
+        fftTile[lane]=float2(m);
+        GroupMemoryBarrierWithGroupSync();
+        [unroll]for(uint step=128;step;step>>=1){
+            if(lane<step)fftTile[lane]+=fftTile[lane+step];
+            GroupMemoryBarrierWithGroupSync();
+        }
+        if(!lane){
+            float2 v=fftTile[0];
+            float angle=any(v!=0)?atan2(v.y,v.x):0;
+            float a,b;sincos(angle,b,a);
+            fftTile[0]=float2(a,b);
+            dst[base]=asuint((pos%w+0.5)*src[0]/w-0.5);
+            dst[base+1]=asuint((pos/w+0.5)*src[1]/h-0.5);
+            dst[base+2]=asuint(angle);
+        }
+        GroupMemoryBarrierWithGroupSync();
+        float2 cs=fftTile[0];
+        histogram[lane]=uint(rotatedSample(pos,2*lane,cs.x,cs.y)<rotatedSample(pos,2*lane+1,cs.x,cs.y))<<(lane%32);
+        GroupMemoryBarrierWithGroupSync();
+        if(lane<8){
+            uint word=0;
+            [unroll]for(uint b=0;b<32;b++)word|=histogram[32*lane+b];
+            dst[base+4+lane]=word;
         }
     }else if(sobel==35){
         uint index=groupX*256+lane;

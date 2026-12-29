@@ -37,6 +37,8 @@ struct Hevc {
         NV_ENC_REGISTERED_PTR registered=nullptr;
         unsigned short* pixels=nullptr;
         size_t pitch=0;
+        cudaEvent_t packed=nullptr;
+        bool deferred=false;
         std::vector<unsigned char> bytes;
     } slots[3];
     NV_ENC_OUTPUT_PTR stream=nullptr;
@@ -55,6 +57,10 @@ struct Hevc {
     std::future<void> pending;
     ~Hevc(){
         stop();
+        for(auto& slot:slots)if(slot.packed){
+            cudaEventSynchronize(slot.packed);
+            cudaEventDestroy(slot.packed);
+        }
         if(mapped)api.nvEncUnmapInputResource(session,mapped);
         if(stream)api.nvEncDestroyBitstreamBuffer(session,stream);
         for(auto& slot:slots)if(slot.registered)api.nvEncUnregisterResource(session,slot.registered);
@@ -123,6 +129,7 @@ struct Hevc {
         ok(api.nvEncCreateBitstreamBuffer(session,&buf),"Create bitstream buffer");stream=buf.bitstreamBuffer;
     }
     void allocate(Slot& slot){
+        check(cudaEventCreateWithFlags(&slot.packed,cudaEventDisableTiming));
         check(cudaMallocPitch(&slot.pixels,&slot.pitch,width*2,height*3/2));
         NV_ENC_REGISTER_RESOURCE reg{};reg.version=NV_ENC_REGISTER_RESOURCE_VER;
         reg.resourceType=NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR;
@@ -166,12 +173,16 @@ struct Hevc {
         if(failure)std::rethrow_exception(failure);
         packet.swap(slots[taken++%capacity].bytes);
     }
-    void submit(Bridge* s,bool background=false){
+    void submit(Bridge* s,bool background=false,bool defer=false){
         require(sent-taken<uint64_t(capacity) && (background || sent==taken),"Collect pending packet first");
         auto& slot=slots[sent%capacity];
         require(!finished && s->dx12 && profile(s)==transfer && width==s->meta.width && height==s->meta.height,"Changed frame format");
         pack420<<<dim3((width+31)/32,(height+31)/32),dim3(16,16)>>>(s->shared.surface,slot.pixels,int(slot.pitch/2),width,height,transfer);
-        check(cudaGetLastError());check(cudaStreamSynchronize(0));
+        check(cudaGetLastError());
+        // The next conversion uses the same stream, so texture reuse stays ordered.
+        slot.deferred=background && defer;
+        if(slot.deferred)check(cudaEventRecord(slot.packed,0));
+        else check(cudaStreamSynchronize(0));
         if(!background){encode(slot);packet.swap(slot.bytes);return;}
         if(!pending.valid())pending=std::async(std::launch::async,[this]{worker();});
         std::lock_guard<std::mutex> guard(mutex);
@@ -179,6 +190,7 @@ struct Hevc {
         ++sent;ready.notify_all();
     }
     void encode(Slot& slot){
+        if(slot.deferred)check(cudaEventSynchronize(slot.packed));
         NV_ENC_MAP_INPUT_RESOURCE input{};input.version=NV_ENC_MAP_INPUT_RESOURCE_VER;input.registeredResource=slot.registered;
         ok(api.nvEncMapInputResource(session,&input),"Map NVENC input");mapped=input.mappedResource;
         NV_ENC_PIC_PARAMS pic{};pic.version=NV_ENC_PIC_PARAMS_VER;
@@ -230,5 +242,9 @@ API int kiri_hevc_collect(Hevc* e,const unsigned char** data,char* error){
 }
 API int kiri_hevc_buffers(Hevc* e,int n,char* error){
     try{e->configure(n);return 0;}
+    catch(const std::exception& ex){snprintf(error,512,"%s",ex.what());return -1;}
+}
+API int kiri_hevc_defer(Hevc* e,Bridge* s,char* error){
+    try{e->submit(s,true,true);return 0;}
     catch(const std::exception& ex){snprintf(error,512,"%s",ex.what());return -1;}
 }

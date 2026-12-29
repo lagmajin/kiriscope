@@ -63,6 +63,9 @@ void main(){
             auto serial=g.detectOrb(src,size);
             g.parallelSelection=true;
             enforce(g.detectOrb(src,size)==serial,"parallel ranks changed");
+            g.cooperativeDescriptors=false;
+            enforce(g.detectOrb(src,size)==serial,"descriptor mismatch");
+            g.cooperativeDescriptors=true;
         }
         auto empty=Mat8(321,211);
         g.stageOrb(1,empty);g.pairOrb();

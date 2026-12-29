@@ -12,6 +12,7 @@ enum RenderingIntent : uint { perceptual, relative, saturation, absolute }
 struct ColorCube {
     int edge;
     float[] rgb;
+    float[] remap; // optional 3 x 129 input coordinates in lattice units
     static ColorCube identity(int size=33){
         enforce(size>=2 && size<=129);
         auto cube=ColorCube(size,new float[3*size*size*size]);
@@ -23,6 +24,14 @@ struct ColorCube {
     void validate() const {
         enforce(edge>=2 && edge<=129 && rgb.length==3*edge*edge*edge);
         foreach(x;rgb)enforce(isFinite(x));
+        if(remap.length){
+            enforce(remap.length==387);
+            foreach(axis;0..3){
+                auto row=remap[129*axis..129*(axis+1)];
+                enforce(row[0]==0 && row[128]==edge-1);
+                foreach(i;1..129)enforce(row[i]>row[i-1]);
+            }
+        }
     }
 }
 
@@ -44,6 +53,60 @@ final class ColorProfiles {
         char[512] error;
         enforce(!dll.symbol!ICC("kiri_icc")(src.absolutePath.toUTF16z,dst.absolutePath.toUTF16z,
             intent,rgb.ptr,cast(int)(rgb.length/3),error.ptr),error.ptr.fromStringz.idup);
+    }
+    /// Probe each axis at 129 positions. Split the interval with the
+    /// largest midpoint error across a 9 x 9 grid of the other two axes.
+    ColorCube adaptiveICC(string src,string dst,int size=65,
+                          RenderingIntent intent=RenderingIntent.relative){
+        import std.math : abs;
+        import std.algorithm : max;
+        enforce(size>=2 && size<=129);
+        enum stride=9*9*3;
+        auto probes=new float[3*129*stride];
+        foreach(axis;0..3)foreach(i;0..129)foreach(j;0..81){
+            int off=(axis*129+i)*stride+3*j;
+            probes[off+axis]=i/128.0f;
+            probes[off+(axis+1)%3]=(j%9)/8.0f;
+            probes[off+(axis+2)%3]=(j/9)/8.0f;
+        }
+        icc(probes,src,dst,intent);
+        auto result=ColorCube.identity(size);
+        result.remap=new float[387];
+        int[129][3] knots;
+        foreach(axis;0..3){
+            auto k=knots[axis][];
+            k[1]=128;
+            float error(int lo,int hi){
+                if(hi-lo<=1)return -1;
+                auto p=probes[axis*129*stride..$];
+                float peak=0;
+                foreach(j;0..stride){
+                    auto mid=p[(lo+hi)/2*stride+j];
+                    peak=max(peak,abs(mid-0.5f*(p[lo*stride+j]+p[hi*stride+j])));
+                }
+                return peak+1e-6f*(hi-lo);
+            }
+            float[129] scores;
+            scores[0]=error(0,128);
+            foreach(count;2..size){
+                int best;
+                foreach(j;1..count-1)if(scores[j]>scores[best])best=j;
+                for(int j=count;j>best+1;j--){k[j]=k[j-1];scores[j]=scores[j-1];}
+                k[best+1]=(k[best]+k[best+2])/2;
+                foreach(j;best..best+2)scores[j]=error(k[j],k[j+1]);
+            }
+            foreach(j;0..size-1)foreach(i;k[j]..k[j+1]+1)
+                result.remap[129*axis+i]=j+float(i-k[j])/(k[j+1]-k[j]);
+        }
+        int idx;
+        foreach(z;0..size)foreach(y;0..size)foreach(x;0..size){
+            result.rgb[idx++]=knots[0][x]/128.0f;
+            result.rgb[idx++]=knots[1][y]/128.0f;
+            result.rgb[idx++]=knots[2][z]/128.0f;
+        }
+        icc(result.rgb,src,dst,intent);
+        result.validate();
+        return result;
     }
     void ocio(float[] rgb,string config,string src,string dst){
         checkInput(rgb,config,src,dst);

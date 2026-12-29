@@ -131,9 +131,12 @@ final class NvBridge {
     /// encoding indicated by the selected mode when exporting tagged video.
     void setCube(const ColorCube cube=ColorCube.init){
         enforce(state && !encoder);
-        if(cube.edge || cube.rgb.length)cube.validate();
+        if(cube.edge || cube.rgb.length || cube.remap.length)cube.validate();
         alias Upload=extern(C) int function(void*,const(float)*,int);
-        enforce(!plugin.symbol!Upload("kiri_nv_cube")(state,cube.rgb.ptr,cube.edge),"Cannot upload 3D LUT");
+        if(cube.remap.length){
+            auto data=cube.rgb~cube.remap;
+            enforce(!plugin.symbol!Upload("kiri_nv_adaptive")(state,data.ptr,cube.edge),"Cannot upload adaptive LUT");
+        }else enforce(!plugin.symbol!Upload("kiri_nv_cube")(state,cube.rgb.ptr,cube.edge),"Cannot upload 3D LUT");
         if(current.texture)refresh();
     }
     void setDisplay(DisplaySettings cfg){
@@ -167,10 +170,10 @@ final class NvBridge {
         return data[0..n].dup;
     }
     /// Pack the current texture, then encode in parallel with next().
-    void queueEncode(){
+    void queueEncode(bool deferPack=false){
         enforce(encoder && current.texture && pending<capacity);
         char[512] error;
-        enforce(!plugin.symbol!QueueFrame("kiri_hevc_queue")(encoder,state,error.ptr),error.ptr.fromStringz.idup);
+        enforce(!plugin.symbol!QueueFrame(deferPack?"kiri_hevc_defer":"kiri_hevc_queue")(encoder,state,error.ptr),error.ptr.fromStringz.idup);
         pending++;
     }
     /// Retrieve the oldest packet. Drain all pending packets before finishEncode().

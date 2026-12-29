@@ -35,10 +35,20 @@ __device__ float4 displayRGB(float4 v, Metadata m,DisplayConfig cfg){
     if(cfg.mode==3)return make_float4(srgb(r),srgb(g),srgb(b),1);
     return make_float4(r,g,b,1);
 }
+__device__ float knotCoord(float x,const float* map){
+    float u=unit(x)*128;
+    int i=min(127,int(u));
+    return map[i]+(u-i)*(map[i+1]-map[i]);
+}
 // Red varies fastest. Tetrahedral interpolation needs four vertices.
 __device__ float4 applyCube(float4 v,const float3* lut,int n){
     if(!lut)return v;
     float x=unit(v.x)*(n-1),y=unit(v.y)*(n-1),z=unit(v.z)*(n-1);
+    if(n<0){
+        n=-n;
+        auto map=reinterpret_cast<const float*>(lut+n*n*n);
+        x=knotCoord(v.x,map);y=knotCoord(v.y,map+129);z=knotCoord(v.z,map+258);
+    }
     int i=min(int(x),n-2),j=min(int(y),n-2),k=min(int(z),n-2);
     x-=i;y-=j;z-=k;
     int a=1,b=n,c=n*n;

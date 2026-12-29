@@ -456,7 +456,7 @@ final class Context {
         call(Request(Op.upload,cast(uint)data.length,1,0,0,null,orbInput,data.ptr));
     }
     package void orbDispatch(uint op,uint width,uint height,uint param){
-        enforce(!closed && orbSize && ((op>=29 && op<=37) || op==39 || op==40));
+        enforce(!closed && orbSize && ((op>=29 && op<=37) || op==39 || op==40 || op==42));
         if(op==36 || op==37 || op==40)call(Request(Op.vision,width,height,op,param,orbStorage,orbResults));
         else call(Request(Op.vision,width,height,op,param,orbInput,orbStorage));
     }

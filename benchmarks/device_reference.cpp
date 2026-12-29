@@ -36,7 +36,7 @@ struct Oracle {
         };
         left.upload(basis(h));right.upload(basis(w));
     }
-    std::vector<G> pool=std::vector<G>(28);
+    std::vector<G> pool=std::vector<G>(31);
 };
 API Oracle* refBegin(){
     try{
@@ -96,10 +96,14 @@ API double refOrb(Oracle* r,int w,int h,uchar* x,uchar* y,Pair* out,int* count){
 // Optional column-major linear RGB matrix, evaluated after tone mapping.
 static thread_local float linearMap[9];
 API void refMatrix(const float* m){for(int i=0;i<9;i++)linearMap[i]=m[i];}
-API int refCube(Oracle* ref,int n,float* rgb){
+API int refCube(Oracle* ref,int n,float* rgb,float* remap){
     try{
         Mat lut(n*n,n,CV_32FC3,rgb);
         ref->pool[27].upload(lut);
+        for(int i=0;i<3;i++){
+            if(remap)ref->pool[28+i].upload(Mat(1,129,CV_32F,remap+129*i));
+            else ref->pool[28+i].release();
+        }
         return 0;
     }FAILURE
 }
@@ -194,7 +198,13 @@ API double refColor(Oracle* ref,const void* ptr,int pitch,int w,int h,int transf
         if(icc){
             // Flatten B slices into rows. Bilinear RG remaps plus linear B interpolation.
             int n=p[27].cols;
-            for(int i=0;i<3;i++)p[16+i].convertTo(p[i],CV_32F,n-1);
+            if(!p[28].empty()){
+                p[21].create(h,w,CV_32F);p[21].setTo(cv::Scalar::all(0));
+                for(int i=0;i<3;i++){
+                    p[16+i].convertTo(p[22],CV_32F,128);
+                    g::remap(p[28+i],p[i],p[22],p[21],cv::INTER_LINEAR,cv::BORDER_REPLICATE);
+                }
+            }else for(int i=0;i<3;i++)p[16+i].convertTo(p[i],CV_32F,n-1);
             p[2].convertTo(p[3],CV_32S,1.,-.5);
             p[3].convertTo(p[4],CV_32F);
             g::min(p[4],double(n-2),p[4]);g::max(p[4],0.,p[4]);

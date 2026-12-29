@@ -2,6 +2,8 @@
 
 D言語の画像・動画処理ライブラリです。CPUの画像処理はDで実装し、PNG入出力にはlibpng 1.6を使います。OpenCVは比較用で、本体へのリンクは不要です。
 
+[ORB記述子・基数4 FFT・動画の同期削減・適応型ICC](docs/gpu-butterfly.md)
+
 [ORB候補選別・列FFT・動画の多重バッファ・ICC精度](docs/gpu-ranking.md)
 
 [ORB一括送信、4K FFT、非同期動画出力とICC・OCIO](docs/gpu-overlap.md)
