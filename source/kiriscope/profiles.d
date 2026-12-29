@@ -35,15 +35,52 @@ struct ColorCube {
     }
 }
 
+/// The caller specifies the destination encoding. Both Lab modes use D65.
+enum CubeMetric { rgb, labSRGB, labDisplayP3 }
+
+private double[3] lab(const(float)[] rgb,CubeMetric metric){
+    import std.math : cbrt,pow;
+    static double decode(double x){
+        return x<=0.04045?x/12.92:pow((x+0.055)/1.055,2.4);
+    }
+    static double f(double v){
+        return v>216.0/24389?cbrt(v):(841.0/108)*v+4.0/29;
+    }
+    double r=decode(rgb[0]),g=decode(rgb[1]),b=decode(rgb[2]);
+    double x,y,z;
+    if(metric==CubeMetric.labDisplayP3){
+        x=.486570949*r+.265667693*g+.198217285*b;
+        y=.228974564*r+.691738522*g+.079286914*b;
+        z=.045113382*g+1.043944369*b;
+    }else{
+        x=.412390799*r+.357584339*g+.180480788*b;
+        y=.212639006*r+.715168679*g+.072192315*b;
+        z=.019330819*r+.119194780*g+.950532152*b;
+    }
+    double fx=f(x/.950455927),fy=f(y),fz=f(z/1.089057751);
+    return [116*fy-16,500*(fx-fy),200*(fy-fz)];
+}
+
+double deltaE76(const(float)[] a,const(float)[] b,CubeMetric metric){
+    import std.math : sqrt;
+    enforce(a.length==3 && b.length==3 &&
+        (metric==CubeMetric.labSRGB || metric==CubeMetric.labDisplayP3));
+    auto x=lab(a,metric),y=lab(b,metric);
+    double sum=0;
+    foreach(i;0..3)sum+=(x[i]-y[i])*(x[i]-y[i]);
+    return sqrt(sum);
+}
+
 struct CubeChoice {
     ColorCube cube;
     double meanError,peakError;
     bool accepted;
+    CubeMetric metric;
 }
 
 // CPU mirror of the four-vertex interpolation used by applyCube.
 private void evaluateCube(const ref ColorCube c,const(float)[] probes,
-                          const(float)[] truth,ref CubeChoice choice){
+                          const(float)[] truth,ref CubeChoice choice,CubeMetric metric){
     import std.algorithm : swap,min,max;
     import std.math : abs;
     int n=c.edge;
@@ -67,14 +104,23 @@ private void evaluateCube(const ref ColorCube c,const(float)[] probes,
             swap(f[i],f[i+1]);swap(stride[i],stride[i+1]);
         }
         int b=start+stride[0],d=b+stride[1];
+        float[3] predicted;
         foreach(j;0..3){
             float v=c.rgb[3*start+j]*(1-f[0])+c.rgb[3*b+j]*(f[0]-f[1])+
                     c.rgb[3*d+j]*(f[1]-f[2])+c.rgb[3*(d+stride[2])+j]*f[2];
-            auto diff=abs(v-truth[p+j]);
+            predicted[j]=v;
+            if(metric==CubeMetric.rgb){
+                auto diff=abs(v-truth[p+j]);
+                total+=diff;peak=max(peak,diff);
+            }
+        }
+        if(metric!=CubeMetric.rgb){
+            auto diff=deltaE76(predicted[],truth[p..p+3],metric);
             total+=diff;peak=max(peak,diff);
         }
     }
-    choice.meanError=total/probes.length;
+    choice.metric=metric;
+    choice.meanError=total/(metric==CubeMetric.rgb?probes.length:probes.length/3);
     choice.peakError=peak;
 }
 
@@ -155,7 +201,7 @@ final class ColorProfiles {
     /// Failure returns no cube and the last measured errors.
     CubeChoice selectICC(string src,string dst,double meanLimit,double peakLimit,
                          int maxEdge=129,RenderingIntent intent=RenderingIntent.relative,
-                         const(float)[] sampleRGB=null){
+                         const(float)[] sampleRGB=null,CubeMetric metric=CubeMetric.rgb){
         enforce(isFinite(meanLimit) && meanLimit>=0 && isFinite(peakLimit) && peakLimit>=0);
         enforce(maxEdge>=17 && maxEdge<=129);
         auto probes=new float[8192*3];
@@ -183,11 +229,11 @@ final class ColorProfiles {
                     c=ColorCube.identity(n);
                     icc(c.rgb,src,dst,intent);
                 }
-                evaluateCube(c,probes,truth,result);
+                evaluateCube(c,probes,truth,result,metric);
                 if(sampleRGB.length && result.meanError<=meanLimit && result.peakError<=peakLimit){
                     import std.algorithm : max;
                     CubeChoice actual;
-                    evaluateCube(c,sampleRGB,sampleTruth,actual);
+                    evaluateCube(c,sampleRGB,sampleTruth,actual,metric);
                     result.meanError=max(result.meanError,actual.meanError);
                     result.peakError=max(result.peakError,actual.peakError);
                 }
@@ -211,4 +257,14 @@ unittest {
     auto c=ColorCube.identity(2);
     c.validate();
     assert(c.rgb[3..6]==[1f,0f,0f] && c.rgb[12..15]==[0f,0f,1f]);
+}
+unittest {
+    import std.math : abs;
+    float[3] black=[0f,0f,0f],white=[1f,1f,1f],red=[1f,0f,0f];
+    foreach(m;[CubeMetric.labSRGB,CubeMetric.labDisplayP3]){
+        assert(abs(deltaE76(black[],white[],m)-100)<1e-5);
+        assert(deltaE76(red[],red[],m)==0);
+    }
+    assert(abs(lab(red[],CubeMetric.labSRGB)[0]-53.2371)<.001);
+    assert(abs(lab(red[],CubeMetric.labDisplayP3)[0]-54.9666)<.001);
 }

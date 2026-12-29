@@ -52,6 +52,17 @@ void main(){
         g.stageSpectrum(resident[0..2],1,1);
         g.residentFFT();
         g.readSpectrum(resident[0..2]);
+        {
+            auto dc=new float[2*37*35];
+            foreach(i,ref v;dc)v=(i%2)?0:1;
+            g.stageSpectrum(dc,37,35);
+            g.residentFFT();
+            enforce(collectException(g.frequencyFilter(0)) !is null);
+            g.frequencyFilter(.09f,true);
+            g.residentFFT(true);
+            g.readSpectrum(dc);
+            foreach(v;dc)enforce(abs(v)<1e-4);
+        }
         auto src=Mat8(321,211);
         uint seed=1;
         foreach(ref p;src.pixels){seed=1664525*seed+1013904223;p=cast(ubyte)(seed>>24);}
@@ -81,7 +92,14 @@ void main(){
             enforce(g.detectOrb(src,size)==serial,"descriptor mismatch");
             g.cooperativeDescriptors=true;
         }
+        auto seq=g.trackOrb(src);
+        enforce(seq !is null);
+        seq.advance(src.pixels);
+        auto tracked=new FlowResult[seq.length];
+        seq.download(tracked);seq.close();seq.close();
+        enforce(collectException(seq.advance(src.pixels)) !is null);
         auto empty=Mat8(321,211);
+        enforce(g.trackOrb(empty) is null);
         g.stageOrb(1,empty);g.pairOrb();
         enforce(!g.readMatches.length);
         g.stageOrb(0,Mat8(1,1));

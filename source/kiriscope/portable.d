@@ -1,5 +1,5 @@
 module kiriscope.portable;
-import kiriscope.compute : Context,Backend;
+import kiriscope.compute : Context,Backend,ResidentLK;
 import kiriscope.spectral : SpectrumValue;
 import kiriscope.mat : Mat64f,Mat8;
 import kiriscope.features : OrbPoint,BinaryMatch,pattern;
@@ -86,6 +86,14 @@ final class PortableVision {
         enforce(!closed && fftWidth>0);
         spectrum.spectrumApply(plan(fftWidth,fftHeight,false,inverse));
     }
+    /// Multiply unshifted complex bins by a Gaussian or its complement.
+    /// Sigma is measured in cycles per pixel. Call after residentFFT().
+    void frequencyFilter(float sigma,bool highPass=false){
+        enforce(sigma>=1e-6f && sigma<=1.0f,"Expected sigma in [1e-6,1]");
+        float scale=0.5f/(sigma*sigma);
+        enforce(!closed && fftWidth>0);
+        spectrum.spectrumApply([Step(highPass?48:47,fftWidth,fftHeight,*cast(uint*)&scale)]);
+    }
     void readSpectrum(float[] samples){
         enforce(!closed && fftWidth>0 && samples.length==2L*fftWidth*fftHeight);
         spectrum.spectrumRead(cast(uint[])samples);
@@ -141,6 +149,15 @@ final class PortableVision {
             factor*=1.2;
         }
         limits[slot]=limit;
+    }
+    /// Detect and seed a rolling Lucas-Kanade stream. Null means no corners.
+    /// Close the stream before changing the staged ORB dimensions.
+    ResidentLK trackOrb(const Mat8 first,int limit=500,int levels=4,int threshold=20){
+        stageOrb(0,first,limit,levels,threshold);
+        uint[1] count;
+        orb.orbDownload(count[]);
+        enforce(count[0]<=limit);
+        return count[0]?new ResidentLK(orb,width,height,count[0]):null;
     }
     void pairOrb(int maxDistance=64){
         enforce(!closed && limits[0] && limits[1] && maxDistance>=0 && maxDistance<=256);

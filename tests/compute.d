@@ -131,6 +131,25 @@ void main(string[] args) {
     ctx.reset();
     ctx.trim();
     assert(ctx.stats.reservedBytes == 0);
+    if(backend!=Backend.cpu){
+        auto img=Image(63,37);
+        foreach(i,ref v;img.pixels)v=cast(ubyte)(i*53+i/7);
+        auto expected=ctx.upload(img).gray().gaussianBlur().gaussianBlur().edges().download();
+        ctx.reset();ctx.trim();
+        ctx.recycleIntermediates=true;
+        auto middle=ctx.upload(img).gray().gaussianBlur();
+        auto branch=middle.gaussianBlur();
+        auto a=branch.edges(),b=branch.threshold(105);
+        assert(a.download().pixels==expected.pixels);
+        auto count=ctx.stats.dispatches;
+        b.execute();
+        assert(ctx.stats.dispatches==count+1);
+        auto cached=middle.download();
+        ctx.reset();ctx.trim();
+        ctx.recycleIntermediates=false;
+        assert(cached.pixels==ctx.upload(img).gray().gaussianBlur().download().pixels);
+        ctx.reset();ctx.trim();
+    }
     auto stale = ctx.upload(Image(1,1)).gray();
     ctx.close();
     assertThrown(stale.download());

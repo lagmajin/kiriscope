@@ -105,6 +105,15 @@ final class CudaVision {
         scope(failure)residentW=0;
         enforce(!staged(resident,null,residentW,residentH,inverse?2:1),"CUDA resident FFT failed");
     }
+    /// Multiply unshifted complex bins by a Gaussian or its complement.
+    /// Sigma is measured in cycles per pixel. Call after residentFFT().
+    void frequencyFilter(float sigma,bool highPass=false){
+        enforce(sigma>=1e-6f && sigma<=1.0f,"Expected sigma in [1e-6,1]");
+        float scale=0.5f/(sigma*sigma);
+        enforce(resident && residentW);
+        alias Gain=extern(C) int function(void*,float,int);
+        enforce(!plugin.symbol!Gain("kiri_frequency")(resident,scale,highPass),"CUDA frequency filter failed");
+    }
     void readSpectrum(float[] samples){
         enforce(resident && residentW && samples.length==2L*residentW*residentH);
         enforce(!staged(resident,samples.ptr,residentW,residentH,3),"CUDA FFT download failed");

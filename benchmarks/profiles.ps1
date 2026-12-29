@@ -13,6 +13,7 @@ ldc2 -O3 -release -fp-contract=off -Isource tests/profiles.d (Get-ChildItem sour
 ./build/tone.exe $InputPQ icc "$env:windir/System32/spool/drivers/color/sRGB Color Space Profile.icm" $DisplayP3
 ./build/tone.exe $InputPQ adaptive "$env:windir/System32/spool/drivers/color/sRGB Color Space Profile.icm" $DisplayP3
 ./build/tone.exe $InputPQ auto "$env:windir/System32/spool/drivers/color/sRGB Color Space Profile.icm" $DisplayP3
+./build/tone.exe $InputPQ lab "$env:windir/System32/spool/drivers/color/sRGB Color Space Profile.icm" $DisplayP3
 ./build/uhd.exe
 ./build/resident_fft.exe
 $hashes=@{}

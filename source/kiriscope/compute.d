@@ -594,6 +594,16 @@ final class Context {
         return Pipeline(this,n,generation);
     }
 
+    /// Release unbranched intermediate results once consumed. An older handle
+    /// can be requested again and will be recomputed from the nearest cache.
+    bool recycleIntermediates;
+    private void recycle(Node src){
+        if(recycleIntermediates && run && src.parent && src.children==1){
+            releasePair(src.buffer,null);
+            src.buffer=null;
+            src.ready=false;
+        }
+    }
     // Walk backwards to the nearest cached result, then execute in dependency order.
     private void evaluate(Node target) {
         Node[] path;
@@ -625,6 +635,7 @@ final class Context {
                     if(level<256)last.cpu=last.cpu.threshold(cast(ubyte)level);
                 }
                 last.ready=true;
+                recycle(src);
                 path.length=end;
                 continue;
             }
@@ -667,6 +678,7 @@ final class Context {
                 } else if (level < 256) dst.cpu = dst.cpu.threshold(cast(ubyte)level);
             }
             dst.ready = true;
+            recycle(src);
             path.length = end;
         }
     }
@@ -789,9 +801,24 @@ final class VideoPipeline {
         job.frame = ctx.acquire(w,h);
     }
     private void checkFrame() {
-        enforce(!ctx.closed && generation == ctx.generation, "Expired video pipeline");
+        enforce(ctx !is null && !ctx.closed && generation == ctx.generation, "Expired video pipeline");
+    }
+    /// Return all persistent storage without invalidating sibling pipelines.
+    void close(){
+        if(ctx is null)return;
+        if(!ctx.closed && generation==ctx.generation){
+            ctx.releasePair(job.frame,job.history);
+            if(job.scratch)ctx.releasePair(job.scratch,null);
+        }
+        ctx=null;
     }
     private void dispatch(int op) {
+        bool transient=ctx.recycleIntermediates && !job.scratch && (op==3 || op==5);
+        if(transient)job.scratch=ctx.acquire(job.w*4,job.h);
+        scope(exit)if(transient){
+            ctx.releasePair(job.scratch,null);
+            job.scratch=null;
+        }
         job.op = op;
         auto code = ctx.videoRun(ctx.device,&job);
         enforce(code == 0, job.error.ptr.fromStringz.idup);
@@ -863,7 +890,7 @@ final class VideoPipeline {
             sum += 2*value;
         }
         foreach (ref v; job.weights[0..job.radius+1]) v = cast(float)(v/sum);
-        if (!job.scratch) job.scratch = ctx.acquire(job.w*4,job.h);
+        if (!ctx.recycleIntermediates && !job.scratch) job.scratch = ctx.acquire(job.w*4,job.h);
         pendingBlur = true;
         return this;
     }
@@ -1016,7 +1043,36 @@ final class ResidentLK {
         enforce(owner !is null && !owner.closed && owner.run !is null);
         enforce(w>=14 && h>=14 && cast(ulong)w*h<=1u<<26 && initial.length && initial.length<=65535);
         ctx=owner;generation=ctx.generation;width=w;height=h;paired=twoPerGroup;
-        count=cast(uint)initial.length;
+        setup(w,h,cast(uint)initial.length);
+        resetPoints(initial);
+    }
+    // Only the count crosses the host boundary. The packed input starts
+    // after the ORB pattern, and point coordinates occupy the first two words.
+    package this(Context owner,uint w,uint h,uint n){
+        enforce(n && n<=4096 && owner.orbSize && w>=33 && h>=33);
+        ctx=owner;generation=ctx.generation;width=w;height=h;
+        setup(w,h,n);
+        scope(failure)ctx.releasePair(packed,work);
+        ctx.call(Request(Op.upload,20,1,0,0,null,packed,host.ptr));
+        ctx.call(Request(Op.vision,n,1,49,0,ctx.orbStorage,packed));
+        ctx.call(Request(Op.vision,(w*h+3)/4,1,50,host[6],ctx.orbInput,packed));
+        ctx.counters.uploads++;ctx.counters.dispatches+=2;
+        if(host[1]>1){
+            ctx.call(Request(Op.upload,20,1,0,0,null,work,host.ptr));
+            ctx.counters.uploads++;
+            buildLevels(1);
+        }
+        initialized=true;
+    }
+    uint length() const {return count;}
+    void close(){
+        if(ctx is null)return;
+        if(!ctx.closed && ctx.generation==generation)ctx.releasePair(packed,work);
+        ctx=null;
+    }
+    private void setup(uint w,uint h,uint n){
+        import std.algorithm : max;
+        count=n;
         host=new uint[20+max(2*count,(w*h+3)/4)];
         host[0]=count;
         words=20+2*count;
@@ -1032,10 +1088,9 @@ final class ResidentLK {
         words=max(words,count*4);
         packed=ctx.acquire(words,1);
         work=ctx.acquire(words,1);
-        resetPoints(initial);
     }
     private void check(){
-        enforce(!ctx.closed && ctx.generation==generation,"Expired LK stream");
+        enforce(ctx !is null && !ctx.closed && ctx.generation==generation,"Expired LK stream");
     }
     void resetPoints(const(Point)[] points){
         check();enforce(points.length==count);
@@ -1059,7 +1114,10 @@ final class ResidentLK {
         memcpy(host.ptr+20,frame.ptr,frame.length);
         ctx.call(Request(Op.upload,20+(width*height+3)/4,1,0,0,null,work,host.ptr));
         ctx.counters.uploads++;
-        foreach(i;0..host[1]){
+        buildLevels();
+    }
+    private void buildLevels(uint start=0){
+        foreach(i;start..host[1]){
             auto k=4+4*i;
             dispatch(9+i,(host[k]*host[k+1]+1023)/1024,true);
         }

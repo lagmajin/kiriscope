@@ -374,3 +374,18 @@ KAPI int kiri_fft32(Session* s,cufftComplex* data,int w,int h,int inverse){
     if(!status)status=kiri_spectrum(s,nullptr,w,h,inverse?2:1);
     return status?status:kiri_spectrum(s,data,w,h,3);
 }
+
+__global__ void frequencyGain(cufftComplex* z,int w,int h,float scale,int high){
+    int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if(i>=w*h)return;
+    int x=i%w,y=i/w;
+    float u=float(min(x,w-x))/w,v=float(min(y,h-y))/h;
+    float g=expf(-(u*u+v*v)*scale);
+    if(high)g=1-g;
+    z[i].x*=g;z[i].y*=g;
+}
+KAPI int kiri_frequency(Session* s,float scale,int high){
+    if(!s||!s->fp32.p||!(scale>0))return -1;
+    frequencyGain<<<(s->singleW*s->singleH+255)/256,256>>>(s->fp32.p,s->singleW,s->singleH,scale,high);
+    return int(cudaStreamSynchronize(0));
+}

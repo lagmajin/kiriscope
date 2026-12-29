@@ -59,6 +59,23 @@ void main(string[] args){
     }
     enforce(collectException(profiles.selectICC(args[1],args[3],-1,.01)) !is null);
     enforce(profiles.selectICC(args[1],args[1],1e-5,1e-5).cube.edge==17);
+    auto labLog=File("build/perceptual.csv","w");
+    labLog.writeln("mean_limit,peak_limit,ms,accepted,edge,adaptive,mean,peak");
+    enum metric=CubeMetric.labDisplayP3;
+    CubeChoice selected;
+    foreach(limits;[[.2,2.0],[.05,.6],[.03,.4],[.001,.01]]){
+        auto sw=StopWatch(AutoStart.yes);
+        auto choice=profiles.selectICC(args[1],args[3],limits[0],limits[1],129,RenderingIntent.relative,samples,metric);
+        labLog.writefln("%s,%s,%.3f,%s,%d,%s,%.9g,%.9g",limits[0],limits[1],sw.peek.total!"usecs"/1000.,
+            choice.accepted,choice.cube.edge,choice.cube.remap.length>0,choice.meanError,choice.peakError);
+        labLog.flush();
+        if(choice.accepted){
+            enforce(choice.metric==metric && choice.meanError<=limits[0] && choice.peakError<=limits[1]);
+            if(limits[0]==.05)selected=choice;
+        }else enforce(!choice.cube.rgb.length);
+    }
+    auto labCheck=File("build/perceptual_check.csv","w");
+    labCheck.writeln("frame,mean,peak");
     auto report=File("build/icc.csv","w");
     report.writeln("frame,edge,adaptive,us,max_rgb,mae_rgb");
     foreach(i;0..144){
@@ -69,6 +86,17 @@ void main(string[] args){
         samples.length=0;
         for(int j=0;j<f.width*f.height;j+=97)samples~=frame.pixels[j*4..j*4+3];
         profiles.icc(samples,args[1],args[3]);
+        if(selected.accepted){
+            b.setCube(selected.cube);
+            result=b.download();
+            double mean=0,largest=0;
+            for(size_t j=0;j<samples.length;j+=3){
+                auto pos=j/3*97*4;
+                double err=deltaE76(samples[j..j+3],result.pixels[pos..pos+3],metric);
+                enforce(isFinite(err));mean+=err;largest=max(largest,err);
+            }
+            labCheck.writefln("%s,%.9g,%.9g",i,3*mean/samples.length,largest);
+        }
         foreach(size;[17,33,49,65,81,97,129])foreach(adaptive;[false,true]){
             if(adaptive && size==129)continue;
             if(adaptive)cube=profiles.adaptiveICC(args[1],args[3],size);

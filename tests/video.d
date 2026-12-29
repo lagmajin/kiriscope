@@ -88,5 +88,23 @@ void main(string[] args) {
     tiny.upload(black).temporal(128,true).download(result[0..3]);
     assert(result[0..3]==black);
     assertThrown(tiny.temporal(257));
+    ctx.reset();ctx.trim();
+    ctx.recycleIntermediates=true;
+    auto first=ctx.video(16,16),second=ctx.video(16,16);
+    auto light=new ubyte[16*16*4],dark=light.dup,check=light.dup;
+    light[]=200;
+    first.upload(light).temporal();
+    second.upload(dark).temporal();
+    first.upload(dark).blur(1).temporal(128).download(check);
+    assert(check[0]==100);
+    auto allocated=ctx.stats.allocations;
+    second.upload(light).blur(1).temporal(128).download(check);
+    assert(check[0]==100 && allocated==ctx.stats.allocations);
+    first.close();first.close();
+    assertThrown(first.upload(light));
+    second.upload(dark).blur(1).temporal(128).download(check);
+    assert(check[0]==50);
+    second.close();ctx.trim();
+    assert(ctx.stats.reservedBytes==0);
     writeln("RGB/RGBA curves, blur and resident history passed");
 }

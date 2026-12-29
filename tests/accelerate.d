@@ -6,6 +6,18 @@ import std.stdio;
 void main(){
     auto gpu=new CudaVision("build/kiri_accel.dll");
     scope(exit)gpu.close();
+    {
+        import std.exception : collectException;
+        auto dc=new float[2*37*35];
+        foreach(i,ref v;dc)v=(i%2)?0:1;
+        gpu.stageSpectrum(dc,37,35);
+        gpu.residentFFT();
+        enforce(collectException(gpu.frequencyFilter(0)) !is null);
+        gpu.frequencyFilter(.09f,true);
+        gpu.residentFFT(true);
+        gpu.readSpectrum(dc);
+        foreach(v;dc)enforce(abs(v)<1e-4);
+    }
     foreach(w;[1,2,5,15,64,127,180,320]){
         int h=w==1?1:37;
         auto a=Mat64f(w,h);

@@ -1,0 +1,144 @@
+import kiriscope;
+import kiriscope.compute : Context,Backend,ResidentLK,VideoPipeline;
+import kiriscope.portable;
+import std.stdio,std.exception,std.datetime.stopwatch,std.math,std.algorithm;
+import std.file : read;
+extern(C) double spectralRef(int,int,float*,float*,float*);
+extern(C) double videoRef(int,int,ubyte*,ubyte*,ubyte*);
+extern(C) double trackRef(int,int,ubyte*,ubyte*,int*);
+double median(double delegate() run){
+    double[7] samples;
+    enforce(run()>=0);
+    foreach(ref x;samples){x=run();enforce(x>=0);}
+    sort(samples[]);return samples[3];
+}
+double timed(void delegate() fn){
+    auto t=StopWatch(AutoStart.yes);fn();return t.peek.total!"nsecs"/1e3;
+}
+string lib(Backend b){
+    return b==Backend.cuda?"build/kiri_cuda.dll":b==Backend.vulkan?"build/kiri_vk.dll":"build/kiri_dx12.dll";
+}
+void filters(T)(T g,string label,int w,int h,float[] input,float[] gold,bool high,ref File log){
+    auto result=input.dup;
+    auto us=median({
+        g.stageSpectrum(input,w,h);
+        double t=timed({g.residentFFT();g.frequencyFilter(.08f,high);g.residentFFT(true);});
+        g.readSpectrum(result);return t;
+    });
+    double peak=0,sum=0;
+    foreach(i,x;result){
+        double d=abs(x-gold[i]);enforce(isFinite(d));peak=max(peak,d);sum+=d*d;
+    }
+    log.writefln("%s,%s,%s,%.2f,%.9g,%.9g",w,high,label,us,peak,sqrt(sum/input.length));
+    log.flush();enforce(peak<.0001);
+}
+void spectrum(){
+    auto log=File("build/frequency.csv","w");
+    log.writeln("width,highpass,backend,us,max_cv,rmse_cv");
+    foreach(w;[640,3840]){
+        int h=w*9/16,n=w*h;
+        uint seed=23;
+        auto input=new float[2*n],mask=input.dup,gold=input.dup;
+        foreach(i;0..n){seed=seed*1664525+1013904223;input[i*2]=(seed>>8)/16777216.0f;input[i*2+1]=0;}
+        foreach(high;[false,true]){
+            foreach(i;0..n){
+                int x=i%w,y=i/w;
+                double u=double(min(x,w-x))/w,v=double(min(y,h-y))/h;
+                double gain=exp(-(u*u+v*v)*.5/(.08*.08));
+                mask[2*i]=cast(float)(high?1-gain:gain);mask[2*i+1]=0;
+            }
+            auto cv=median({return spectralRef(w,h,input.ptr,mask.ptr,gold.ptr);});
+            log.writefln("%s,%s,opencv_cuda,%.2f,0,0",w,high,cv);
+            auto cu=new CudaVision("build/kiri_accel.dll");scope(exit)cu.close();
+            filters(cu,"cuda",w,h,input,gold,high,log);
+            foreach(b;[Backend.vulkan,Backend.directX12]){
+                auto g=new PortableVision(b,lib(b));scope(exit)g.close();
+                import std.conv : to;
+                filters(g,b.to!string,w,h,input,gold,high,log);
+            }
+        }
+    }
+}
+void video(){
+    enum w=1280,h=720;
+    auto a=new ubyte[w*h*4],b=a.dup,gold=a.dup,result=a.dup;
+    foreach(i,ref v;a){v=cast(ubyte)(i*71+i/13);b[i]=cast(ubyte)(i*17+i/29);}
+    auto log=File("build/reuse.csv","w");
+    log.writeln("backend,recycle,us,bytes,allocations,max_cv,mae_cv");
+    auto cv=median({return videoRef(w,h,a.ptr,b.ptr,gold.ptr);});
+    log.writefln("opencv_cuda,,%.2f,,,0,0",cv);
+    foreach(engine;[Backend.vulkan,Backend.directX12,Backend.cuda]){
+        ubyte[] baseline;
+        foreach(recycle;[false,true]){
+            auto ctx=Context.open(engine,lib(engine));scope(exit)ctx.close();
+            ctx.recycleIntermediates=recycle;
+            VideoPipeline[3] pipes;
+            foreach(ref p;pipes)p=ctx.video(w,h,4);
+            auto us=median({
+                foreach(p;pipes)p.upload(a).temporal(64,true);
+                return timed({foreach(p;pipes)p.upload(b).blur(1).temporal(64).download(result);});
+            });
+            if(!recycle)baseline=result.dup;
+            else enforce(result==baseline);
+            int peak;long sum;
+            foreach(i,v;result){auto d=abs(int(v)-gold[i]);peak=max(peak,d);sum+=d;}
+            log.writefln("%s,%s,%.2f,%s,%s,%s,%.9g",engine,recycle,us,ctx.stats.reservedBytes,ctx.stats.allocations,peak,double(sum)/gold.length);
+            log.flush();enforce(peak<=2);
+            foreach(p;pipes)p.close();
+            ctx.trim();enforce(!ctx.stats.reservedBytes);
+        }
+    }
+}
+void tracks(){
+    enum w=640,h=360,n=w*h;
+    auto log=File("build/orb_flow.csv","w");
+    log.writeln("clip,frame,backend,us,initial,accepted,correct");
+    foreach(name;["bear","backpack","paragliding-launch"]){
+        auto data=cast(ubyte[])read("build/"~name~".gray");
+        foreach(frame;0..3){
+            auto a=Mat8.wrap(data[2*frame*n..(2*frame+1)*n],w,h);
+            auto b=Mat8(w,h);
+            foreach(y;4..h)b.row(y)[7..$]=a.row(y-4)[0..$-7];
+            int[3] stats;
+            auto us=median({return trackRef(w,h,a.pixels.ptr,b.pixels.ptr,stats.ptr);});
+            log.writefln("%s,%s,opencv_cuda,%.2f,%d,%d,%d",name,frame,us,stats[0],stats[1],stats[2]);
+            log.flush();
+            foreach(engine;[Backend.vulkan,Backend.directX12]){
+                auto g=new PortableVision(engine,lib(engine));scope(exit)g.close();
+                auto ctx=Context.open(engine,lib(engine));scope(exit)ctx.close();
+                FlowResult[] expected;
+                foreach(fused;[false,true]){
+                    FlowResult[] results;
+                    us=median({return timed({
+                        ResidentLK track;
+                        if(fused)track=g.trackOrb(a);
+                        else{
+                            auto points=g.detectOrb(a);
+                            auto xy=new Point[points.length];
+                            foreach(i,p;points)xy[i]=Point(p.x,p.y);
+                            track=new ResidentLK(ctx,w,h,xy);
+                            track.start(a.pixels);
+                        }
+                        enforce(track !is null);
+                        scope(exit)track.close();
+                        track.advance(b.pixels);
+                        results=new FlowResult[track.length];
+                        track.download(results);
+                    });});
+                    auto pts=g.readPoints(0);
+                    if(!fused)expected=results;
+                    else enforce(results==expected,"LK handoff changed results");
+                    int good,hits;
+                    foreach(i,r;results)if(r.found){
+                        good++;
+                        double dx=r.position.x-pts[i].x-7,dy=r.position.y-pts[i].y-4;
+                        if(dx*dx+dy*dy<=4)hits++;
+                    }
+                    log.writefln("%s,%s,%s%s,%.2f,%s,%s,%s",name,frame,engine,fused?"":"_host",us,pts.length,good,hits);
+                    log.flush();enforce(hits>0);
+                }
+            }
+        }
+    }
+}
+void main(){spectrum();tracks();video();}
