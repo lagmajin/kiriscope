@@ -41,6 +41,24 @@ void main(string[] args){
     b.setCube();
     enforce(b.download().pixels==frame.pixels);
     b.setDisplay(DisplaySettings(DisplayMode.sRGB));
+    frame=b.download();
+    samples.length=0;
+    for(int j=3;j<f.width*f.height;j+=211)samples~=frame.pixels[j*4..j*4+3];
+    auto choices=File("build/choices.csv","w");
+    choices.writeln("sampled,mean_limit,peak_limit,ms,accepted,edge,adaptive,mean,peak");
+    foreach(sampled;[false,true])foreach(limits;[[.001,.02],[.0003,.005],[.00015,.003],[.00001,.0001]]){
+        auto sw=StopWatch(AutoStart.yes);
+        auto choice=profiles.selectICC(args[1],args[3],limits[0],limits[1],129,RenderingIntent.relative,sampled?samples:null);
+        choices.writefln("%s,%s,%s,%.3f,%s,%d,%s,%.9g,%.9g",sampled,limits[0],limits[1],sw.peek.total!"usecs"/1000.,
+            choice.accepted,choice.cube.edge,choice.cube.remap.length>0,choice.meanError,choice.peakError);
+        choices.flush();
+        if(choice.accepted){
+            choice.cube.validate();
+            enforce(choice.meanError<=limits[0] && choice.peakError<=limits[1]);
+        }else enforce(choice.cube.rgb.length==0);
+    }
+    enforce(collectException(profiles.selectICC(args[1],args[3],-1,.01)) !is null);
+    enforce(profiles.selectICC(args[1],args[1],1e-5,1e-5).cube.edge==17);
     auto report=File("build/icc.csv","w");
     report.writeln("frame,edge,adaptive,us,max_rgb,mae_rgb");
     foreach(i;0..144){
@@ -51,7 +69,7 @@ void main(string[] args){
         samples.length=0;
         for(int j=0;j<f.width*f.height;j+=97)samples~=frame.pixels[j*4..j*4+3];
         profiles.icc(samples,args[1],args[3]);
-        foreach(size;[65,81,97,129])foreach(adaptive;[false,true]){
+        foreach(size;[17,33,49,65,81,97,129])foreach(adaptive;[false,true]){
             if(adaptive && size==129)continue;
             if(adaptive)cube=profiles.adaptiveICC(args[1],args[3],size);
             else{
@@ -71,7 +89,7 @@ void main(string[] args){
             }
             report.writefln("%s,%s,%s,%.2f,%.9g,%.9g",i,size,adaptive,times[4],peak,total/samples.length);
             report.flush();
-            enforce(peak<0.01 && total/samples.length<0.001);
+            if(size>=65)enforce(peak<0.01 && total/samples.length<0.001);
         }
     }
 }

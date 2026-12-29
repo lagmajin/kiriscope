@@ -10,14 +10,18 @@ __device__ float encodeHdr(float x,int transfer){
     float p=powf(x,2610.f/16384);
     return powf((3424.f+2413.f*32*p)/(4096.f+2392.f*32*p),2523.f/32);
 }
-__global__ void pack420(cudaSurfaceObject_t image,unsigned short* out,int stride,int w,int h,int transfer){
+__global__ void pack420(cudaSurfaceObject_t image,unsigned short* out,int stride,int w,int h,int transfer,
+                        Metadata meta,DisplayConfig config,const float3* cube,int edge){
     int x=2*(blockIdx.x*blockDim.x+threadIdx.x),y=2*(blockIdx.y*blockDim.y+threadIdx.y);
     if(x>=w||y>=h)return;
     float kr=transfer==1?.2126f:.2627f,kb=transfer==1?.0722f:.0593f;
     float cb=0,cr=0;
     #pragma unroll
     for(int j=0;j<2;j++)for(int i=0;i<2;i++){
-        float4 v=surf2Dread<float4>(image,(x+i)*sizeof(float4),y+j);
+        float4 v;
+        if(image)v=surf2Dread<float4>(image,(x+i)*sizeof(float4),y+j);
+        else if(meta.bits==10)v=videoPixel<unsigned short>(meta,x+i,y+j,config,cube,edge);
+        else v=videoPixel<unsigned char>(meta,x+i,y+j,config,cube,edge);
         if(transfer!=1){
             v.x=encodeHdr(v.x,transfer);v.y=encodeHdr(v.y,transfer);v.z=encodeHdr(v.z,transfer);
         }
@@ -177,7 +181,8 @@ struct Hevc {
         require(sent-taken<uint64_t(capacity) && (background || sent==taken),"Collect pending packet first");
         auto& slot=slots[sent%capacity];
         require(!finished && s->dx12 && profile(s)==transfer && width==s->meta.width && height==s->meta.height,"Changed frame format");
-        pack420<<<dim3((width+31)/32,(height+31)/32),dim3(16,16)>>>(s->shared.surface,slot.pixels,int(slot.pitch/2),width,height,transfer);
+        if(s->direct)require(!s->color.mode||s->meta.primaries==1||s->meta.primaries==2||s->meta.primaries==9||s->meta.primaries==12,"Unsupported color primaries");
+        pack420<<<dim3((width+31)/32,(height+31)/32),dim3(16,16)>>>(s->direct?0:s->shared.surface,slot.pixels,int(slot.pitch/2),width,height,transfer,s->meta,s->color,s->cube,s->edge);
         check(cudaGetLastError());
         // The next conversion uses the same stream, so texture reuse stays ordered.
         slot.deferred=background && defer;
@@ -217,7 +222,7 @@ struct Hevc {
 }
 API void* kiri_hevc_open(Bridge* s,int num,int den,int qp,char* error){
     try{
-        require(s && s->dx12,"Encoding requires DirectX 12");
+        require(s && s->dx12,"Select DirectX 12 or encodeOnly");
         auto e=std::make_unique<Hevc>();e->init(s,num,den,qp);return e.release();
     }catch(const std::exception& e){snprintf(error,512,"%s",e.what());return nullptr;}
 }

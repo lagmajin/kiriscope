@@ -242,12 +242,12 @@ struct Device {
     cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, *layout, 0, set,
                            {});
     // Keep identical bindings throughout one pyramid level or mutual match.
-    uint last=r.op==13 && (sobel==39 || sobel==42) ? 35 :
+    uint last=r.op==13 && (sobel==39 || sobel==42 || sobel==43) ? 35 :
               r.op==13 && sobel==40 ? 37 : sobel;
     if(last!=sobel)r.sobel=last==35?29:36;
     for(;;){
-      if(sobel==42 && r.sobel==35)r.sobel=last=42;
-      params[2]=r.sobel;
+      if((sobel==42 || sobel==43) && r.sobel==35)r.sobel=last=42;
+      params[2]=r.shaderOp(sobel);
       cmd.pushConstants(*layout,compute,0,sizeof(params),params);
       cmd.dispatch(r.groupsX(),r.groupsY(),1);
       if(r.sobel==last)break;

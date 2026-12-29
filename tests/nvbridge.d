@@ -56,39 +56,49 @@ void main(string[] args){
         enforce(count==8 && worst<0.0002);
         if(target!=NvTarget.directX12)continue;
         foreach(mode;[DisplayMode.sourceLinear,DisplayMode.rec709]){
-            auto encoder=new NvBridge("build/kiri_nv.dll",file,target);
-            scope(exit)encoder.close();
-            enforce(collectException(encoder.beginEncode(60,1)) !is null);
-            enforce(collectException(encoder.setDisplay(DisplaySettings(mode,500,200))) !is null);
-            encoder.setDisplay(DisplaySettings(mode));
-            auto path="build/check.hevc";
-            auto output=File(path,"wb");
-            foreach(i;0..8){
-                enforce(encoder.next(f));
-                if(!i){
-                    encoder.beginEncode(60,1,18,transfer==18?3:1);
-                    enforce(collectException(encoder.setDisplay(DisplaySettings.init)) !is null);
+            import std.file : read;
+            ubyte[] reference;
+            foreach(route;[target,NvTarget.encodeOnly]){
+                auto encoder=new NvBridge("build/kiri_nv.dll",file,route);
+                scope(exit)encoder.close();
+                enforce(collectException(encoder.beginEncode(60,1)) !is null);
+                enforce(collectException(encoder.setDisplay(DisplaySettings(mode,500,200))) !is null);
+                encoder.setDisplay(DisplaySettings(mode));
+                auto path="build/check.hevc";
+                auto output=File(path,"wb");
+                foreach(i;0..8){
+                    enforce(encoder.next(f));
+                    if(!i){
+                        if(route==NvTarget.encodeOnly){
+                            enforce(!f.texture && f.luma);
+                            enforce(collectException(encoder.download()) !is null);
+                        }
+                        encoder.beginEncode(60,1,18,transfer==18?3:1);
+                        enforce(collectException(encoder.setDisplay(DisplaySettings.init)) !is null);
+                    }
+                    if(mode==DisplayMode.rec709){
+                        int capacity=transfer==18?3:1;
+                        if(i>=capacity)output.rawWrite(encoder.collectEncode());
+                        encoder.queueEncode(i%2==0);
+                        if(i+1>=capacity)enforce(collectException(encoder.queueEncode()) !is null);
+                        enforce(collectException(encoder.finishEncode()) !is null);
+                        if(i==7)foreach(j;0..capacity)output.rawWrite(encoder.collectEncode());
+                    }else output.rawWrite(encoder.encodeFrame());
                 }
-                if(mode==DisplayMode.rec709){
-                    int capacity=transfer==18?3:1;
-                    if(i>=capacity)output.rawWrite(encoder.collectEncode());
-                    encoder.queueEncode(i%2==0);
-                    if(i+1>=capacity)enforce(collectException(encoder.queueEncode()) !is null);
-                    enforce(collectException(encoder.finishEncode()) !is null);
-                    if(i==7)foreach(j;0..capacity)output.rawWrite(encoder.collectEncode());
-                }else output.rawWrite(encoder.encodeFrame());
+                encoder.finishEncode();
+                output.close();
+                auto check=new NvBridge("build/kiri_nv.dll",path,target);
+                scope(exit)check.close();
+                int decoded;
+                while(check.next(f)){
+                    enforce(f.bits==10 && f.transfer==(mode==DisplayMode.rec709?1:transfer));
+                    enforce(f.primaries==(mode==DisplayMode.rec709?1:9));
+                    decoded++;
+                }
+                enforce(decoded==8);
+                if(route==target)reference=cast(ubyte[])read(path);
+                else enforce(reference==cast(ubyte[])read(path),"HEVC mismatch");
             }
-            encoder.finishEncode();
-            output.close();
-            auto check=new NvBridge("build/kiri_nv.dll",path,target);
-            scope(exit)check.close();
-            int decoded;
-            while(check.next(f)){
-                enforce(f.bits==10 && f.transfer==(mode==DisplayMode.rec709?1:transfer));
-                enforce(f.primaries==(mode==DisplayMode.rec709?1:9));
-                decoded++;
-            }
-            enforce(decoded==8);
         }
     }
 }

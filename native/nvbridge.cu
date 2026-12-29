@@ -42,9 +42,7 @@ __device__ float linear(float x,int type){
 }
 #include "color_manage.cuh"
 template<class Sample>
-__global__ void convertFrame(Metadata m,cudaSurfaceObject_t target,DisplayConfig config,const float3* cube,int edge){
-    int x=blockIdx.x*blockDim.x+threadIdx.x,y=blockIdx.y*blockDim.y+threadIdx.y;
-    if(x>=m.width||y>=m.height)return;
+__device__ float4 videoPixel(Metadata m,int x,int y,DisplayConfig config,const float3* cube,int edge){
     auto p=(const unsigned char*)m.luma;
     auto yy=(const Sample*)(p+size_t(y)*m.pitch);
     auto uv=(const Sample*)(p+size_t(m.height+y/2)*m.pitch);
@@ -57,12 +55,18 @@ __global__ void convertFrame(Metadata m,cudaSurfaceObject_t target,DisplayConfig
     float kb=m.matrix==9?.0593f:m.matrix==1?.0722f:.114f;
     float r=Y+2*(1-kr)*V,b=Y+2*(1-kb)*U,g=(Y-kr*r-kb*b)/(1-kr-kb);
     float4 v=make_float4(linear(r,m.transfer),linear(g,m.transfer),linear(b,m.transfer),1);
-    surf2Dwrite(applyCube(displayRGB(v,m,config),cube,edge),target,x*sizeof(float4),y);
+    return applyCube(displayRGB(v,m,config),cube,edge);
+}
+template<class Sample>
+__global__ void convertFrame(Metadata m,cudaSurfaceObject_t target,DisplayConfig config,const float3* cube,int edge){
+    int x=blockIdx.x*blockDim.x+threadIdx.x,y=blockIdx.y*blockDim.y+threadIdx.y;
+    if(x>=m.width||y>=m.height)return;
+    surf2Dwrite(videoPixel<Sample>(m,x,y,config,cube,edge),target,x*sizeof(float4),y);
 }
 #include "nvtexture12.cuh"
 struct Bridge {
     DisplayConfig color; float3* cube=nullptr; int edge=0;
-    bool dx12=false;
+    bool dx12=false,direct=false;
     Shared12 shared;
     HMODULE lib=nullptr;
     tcuvidCreateDecoder* create=nullptr;
@@ -88,7 +92,7 @@ struct Bridge {
     Metadata meta{};
     const char* problem=nullptr;
     unsigned surfaces=0;
-    ~Bridge(){if(cube)cudaFree(cube);
+    ~Bridge(){if(direct && meta.luma)cudaStreamSynchronize(0);if(cube)cudaFree(cube);
         if(meta.luma)unmap(decoder,(CUdeviceptr)meta.luma);
         if(resource)cudaGraphicsUnregisterResource(resource);
         if(parser)destroyParser(parser);
@@ -192,6 +196,7 @@ struct Bridge {
     }
     bool next(){
         if(meta.luma){
+            if(direct)check(cudaStreamSynchronize(0));
             require(unmap(decoder,(CUdeviceptr)meta.luma)==CUDA_SUCCESS,"unmap failed");
             meta.luma=nullptr;
         }
@@ -222,13 +227,13 @@ struct Bridge {
             require(status==CUDA_SUCCESS,problem?problem:"NVDEC parse failed");
         }
         if(pending.empty())return false;
-        interop();
+        if(!direct)interop();
         auto pic=pending.front();pending.pop_front();
         CUVIDPROCPARAMS p{};p.progressive_frame=1;
         CUdeviceptr raw=0;unsigned pitch=0;
         require(map(decoder,pic.picture_index,&raw,&pitch,&p)==CUDA_SUCCESS,"NVDEC map failed");
-        meta.pitch=int(pitch);meta.pts=pic.timestamp;meta.luma=(void*)raw;meta.texture=dx12?(void*)shared.texture.Get():(void*)texture.Get();
-        render();
+        meta.pitch=int(pitch);meta.pts=pic.timestamp;meta.luma=(void*)raw;meta.texture=direct?nullptr:dx12?(void*)shared.texture.Get():(void*)texture.Get();
+        if(!direct)render();
         return true;
     }
     void render(){
@@ -268,7 +273,7 @@ struct Bridge {
 }
 #define API extern "C" __declspec(dllexport)
 API void* kiri_nv_open(const char* path,int dx12,char* error){
-    try{auto s=std::make_unique<Bridge>();s->dx12=dx12;s->init(path);return s.release();}
+    try{auto s=std::make_unique<Bridge>();s->dx12=dx12!=0;s->direct=dx12==2;s->init(path);return s.release();}
     catch(const std::exception& e){snprintf(error,512,"%s",e.what());return nullptr;}
 }
 API int kiri_nv_next(Bridge* s,Metadata* info,char* error){
@@ -276,10 +281,10 @@ API int kiri_nv_next(Bridge* s,Metadata* info,char* error){
     catch(const std::exception& e){snprintf(error,512,"%s",e.what());return -1;}
 }
 API int kiri_nv_read(Bridge* s,float* dst){
-    try{if(!s->meta.luma)return -1;s->download(dst);return 0;}catch(...){return -1;}
+    try{if(s->direct||!s->meta.luma)return -1;s->download(dst);return 0;}catch(...){return -1;}
 }
 API int kiri_nv_render(Bridge* s){
-    try{s->render();return 0;}catch(...){return -1;}
+    try{if(s->direct)return -1;s->render();return 0;}catch(...){return -1;}
 }
 API void kiri_nv_close(Bridge* s){delete s;}
 API int kiri_nv_color(Bridge* s,int mode,float white,float peak,float exposure){

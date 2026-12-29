@@ -59,7 +59,9 @@ final class CudaVision {
     private void* session;
     private Release release;
     private alias FFT32=extern(C) int function(void*,float*,int,int,int);
-    private FFT32 single;
+    private FFT32 single,staged;
+    private void* resident;
+    private int residentW,residentH;
     private Transform transform;
     private Detect detect;
     private Nearest nearest;
@@ -82,8 +84,30 @@ final class CudaVision {
         enforce(session !is null);
     }
     void close(){
+        if(resident !is null)release(resident);
+        resident=null;
         if(session !is null)release(session);
         session=null;plugin.close();
+    }
+    void stageSpectrum(float[] samples,int w,int h){
+        enforce(session && w>0 && h>0 && long(w)*h<=(1<<26) && samples.length==2L*w*h);
+        if(!resident){
+            staged=plugin.symbol!FFT32("kiri_spectrum");
+            resident=plugin.symbol!Open("kiri_accel_open")();
+            enforce(resident !is null);
+        }
+        residentW=0;
+        enforce(!staged(resident,samples.ptr,w,h,0),"CUDA FFT upload failed");
+        residentW=w;residentH=h;
+    }
+    void residentFFT(bool inverse=false){
+        enforce(resident && residentW);
+        scope(failure)residentW=0;
+        enforce(!staged(resident,null,residentW,residentH,inverse?2:1),"CUDA resident FFT failed");
+    }
+    void readSpectrum(float[] samples){
+        enforce(resident && residentW && samples.length==2L*residentW*residentH);
+        enforce(!staged(resident,samples.ptr,residentW,residentH,3),"CUDA FFT download failed");
     }
     void fft2InPlace(SpectrumValue[] data,int w,int h,bool inverse=false){
         enforce(session && w>0 && h>0 && long(w)*h==data.length);

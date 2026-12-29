@@ -2,11 +2,11 @@ import kiriscope.decode;
 import std.stdio, std.datetime.stopwatch, std.algorithm, std.exception, std.conv;
 
 void main(string[] args){
-    enforce(args.length==5 || (args.length==6 && ["async","double","triple","event"].canFind(args[5])),"stream input.mp4 fpsNum fpsDen trials [async|double|triple|event]");
+    enforce(args.length==5 || (args.length==6 && ["async","double","triple","event","direct"].canFind(args[5])),"stream input.mp4 fpsNum fpsDen trials [async|double|triple|event|direct]");
     writeln("trial,mode,frames,bytes,seconds,fps,p95_ms");
     foreach(i;1..args[4].to!int+1)foreach(mode;[DisplayMode.sourceLinear,DisplayMode.rec709]){
         auto file=File("build/"~mode.to!string~".hevc","wb");
-        auto bridge=new NvBridge("build/kiri_nv.dll",args[1],NvTarget.directX12);
+        auto bridge=new NvBridge("build/kiri_nv.dll",args[1],args.length==6 && args[5]=="direct"?NvTarget.encodeOnly:NvTarget.directX12);
         scope(exit)bridge.close();
         bridge.setDisplay(DisplaySettings(mode));
         NvFrame f;
@@ -14,7 +14,7 @@ void main(string[] args){
         long bytes;
         auto clock=StopWatch(AutoStart.yes);
         int queued;
-        int buffers=args.length==5?1:(args[5]=="triple" || args[5]=="event")?3:args[5]=="double"?2:1;
+        int buffers=args.length==5?1:(args[5]=="triple" || args[5]=="event" || args[5]=="direct")?3:args[5]=="double"?2:1;
         while(true){
             auto start=clock.peek;
             bool advanced=bridge.next(f);

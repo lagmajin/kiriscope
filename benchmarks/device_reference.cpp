@@ -227,3 +227,24 @@ API double refColor(Oracle* ref,const void* ptr,int pitch,int w,int h,int transf
         return us;
     }FAILURE
 }
+// Upload and download once. Report the 4 forward/inverse pairs only.
+API double refResident(Oracle* r,int w,int h,float* src,float* dst){
+    try{
+        r->prepare(w,h);
+        auto inverse=g::createDFT(cv::Size(w,h),cv::DFT_INVERSE|cv::DFT_SCALE|cv::DFT_COMPLEX_INPUT);
+        r->a.upload(Mat(h,w,CV_32FC2,src));
+        r->fft->compute(r->a,r->b);
+        inverse->compute(r->b,r->a);
+        r->a.upload(Mat(h,w,CV_32FC2,src));
+        g::Stream::Null().waitForCompletion();
+        auto t=Clock::now();
+        for(int i=0;i<4;i++){
+            r->fft->compute(r->a,r->b);
+            inverse->compute(r->b,r->a);
+        }
+        double us=elapsed(t);
+        Mat result(h,w,CV_32FC2,dst);
+        r->a.download(result);
+        return us;
+    }FAILURE
+}

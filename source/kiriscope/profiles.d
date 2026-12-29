@@ -35,6 +35,49 @@ struct ColorCube {
     }
 }
 
+struct CubeChoice {
+    ColorCube cube;
+    double meanError,peakError;
+    bool accepted;
+}
+
+// CPU mirror of the four-vertex interpolation used by applyCube.
+private void evaluateCube(const ref ColorCube c,const(float)[] probes,
+                          const(float)[] truth,ref CubeChoice choice){
+    import std.algorithm : swap,min,max;
+    import std.math : abs;
+    int n=c.edge;
+    double total=0,peak=0;
+    for(size_t p=0;p<probes.length;p+=3){
+        int[3] stride=[1,n,n*n];
+        float[3] f;
+        int start;
+        foreach(a;0..3){
+            float v=probes[p+a]*(n-1);
+            if(c.remap.length){
+                float u=probes[p+a]*128;
+                int k=min(127,cast(int)u);
+                auto m=c.remap[129*a..$];
+                v=m[k]+(u-k)*(m[k+1]-m[k]);
+            }
+            int i=min(n-2,cast(int)v);
+            start+=stride[a]*i;f[a]=v-i;
+        }
+        foreach(i;[0,1,0])if(f[i]<f[i+1]){
+            swap(f[i],f[i+1]);swap(stride[i],stride[i+1]);
+        }
+        int b=start+stride[0],d=b+stride[1];
+        foreach(j;0..3){
+            float v=c.rgb[3*start+j]*(1-f[0])+c.rgb[3*b+j]*(f[0]-f[1])+
+                    c.rgb[3*d+j]*(f[1]-f[2])+c.rgb[3*(d+stride[2])+j]*f[2];
+            auto diff=abs(v-truth[p+j]);
+            total+=diff;peak=max(peak,diff);
+        }
+    }
+    choice.meanError=total/probes.length;
+    choice.peakError=peak;
+}
+
 /// Bake one or more transforms by applying them in order to ColorCube.identity().rgb.
 final class ColorProfiles {
     private NativePlugin dll;
@@ -106,6 +149,54 @@ final class ColorProfiles {
         }
         icc(result.rgb,src,dst,intent);
         result.validate();
+        return result;
+    }
+    /// First passing candidate by storage size. Error bounds apply to the probes only.
+    /// Failure returns no cube and the last measured errors.
+    CubeChoice selectICC(string src,string dst,double meanLimit,double peakLimit,
+                         int maxEdge=129,RenderingIntent intent=RenderingIntent.relative,
+                         const(float)[] sampleRGB=null){
+        enforce(isFinite(meanLimit) && meanLimit>=0 && isFinite(peakLimit) && peakLimit>=0);
+        enforce(maxEdge>=17 && maxEdge<=129);
+        auto probes=new float[8192*3];
+        uint seed=713;
+        foreach(i,ref v;probes){
+            seed=1664525*seed+1013904223;
+            float x=(seed>>8)/16777216.0f;
+            v=i<probes.length/2?x:x*x;
+        }
+        foreach(i;0..8)foreach(j;0..3)probes[3*i+j]=(i>>j)&1;
+        auto truth=probes.dup;
+        icc(truth,src,dst,intent);
+        enforce(sampleRGB.length%3==0 && sampleRGB.length<=int.max);
+        foreach(x;sampleRGB)enforce(x>=0 && x<=1);
+        auto sampleTruth=sampleRGB.dup;
+        if(sampleTruth.length)icc(sampleTruth,src,dst,intent);
+        CubeChoice result;
+        foreach(edge;[17,33,49,65,81,97,129]){
+            int n=edge>maxEdge?maxEdge:edge;
+            foreach(adaptive;[false,true]){
+                if(adaptive && n==129)continue;
+                ColorCube c;
+                if(adaptive)c=adaptiveICC(src,dst,n,intent);
+                else{
+                    c=ColorCube.identity(n);
+                    icc(c.rgb,src,dst,intent);
+                }
+                evaluateCube(c,probes,truth,result);
+                if(sampleRGB.length && result.meanError<=meanLimit && result.peakError<=peakLimit){
+                    import std.algorithm : max;
+                    CubeChoice actual;
+                    evaluateCube(c,sampleRGB,sampleTruth,actual);
+                    result.meanError=max(result.meanError,actual.meanError);
+                    result.peakError=max(result.peakError,actual.peakError);
+                }
+                if(result.meanError<=meanLimit && result.peakError<=peakLimit){
+                    result.cube=c;result.accepted=true;return result;
+                }
+            }
+            if(n==maxEdge)break;
+        }
         return result;
     }
     void ocio(float[] rgb,string config,string src,string dst){

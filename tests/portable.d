@@ -1,7 +1,7 @@
 import kiriscope;
 import kiriscope.portable;
 import kiriscope.compute : Backend;
-import std.exception : enforce;
+import std.exception : enforce,collectException;
 import std.math : abs;
 import std.stdio;
 void main(){
@@ -41,6 +41,17 @@ void main(){
         g.fft32InPlace(grid,257,1080);
         g.fft32InPlace(grid,257,1080,true);
         foreach(i,v;grid)enforce(abs(v-originalGrid[i])<1e-4);
+        auto resident=originalGrid.dup;
+        g.stageSpectrum(resident,257,1080);
+        g.residentFFT();
+        enforce(collectException(g.readSpectrum(resident[1..$])) !is null);
+        g.fft32InPlace(grid,257,1080);
+        g.residentFFT(true);
+        g.readSpectrum(resident);
+        foreach(i,v;resident)enforce(abs(v-originalGrid[i])<1e-4);
+        g.stageSpectrum(resident[0..2],1,1);
+        g.residentFFT();
+        g.readSpectrum(resident[0..2]);
         auto src=Mat8(321,211);
         uint seed=1;
         foreach(ref p;src.pixels){seed=1664525*seed+1013904223;p=cast(ubyte)(seed>>24);}
@@ -63,6 +74,9 @@ void main(){
             auto serial=g.detectOrb(src,size);
             g.parallelSelection=true;
             enforce(g.detectOrb(src,size)==serial,"parallel ranks changed");
+            g.fusedPyramid=false;
+            enforce(g.detectOrb(src,size)==serial,"fused Gaussian mismatch");
+            g.fusedPyramid=true;
             g.cooperativeDescriptors=false;
             enforce(g.detectOrb(src,size)==serial,"descriptor mismatch");
             g.cooperativeDescriptors=true;

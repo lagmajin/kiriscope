@@ -456,7 +456,7 @@ final class Context {
         call(Request(Op.upload,cast(uint)data.length,1,0,0,null,orbInput,data.ptr));
     }
     package void orbDispatch(uint op,uint width,uint height,uint param){
-        enforce(!closed && orbSize && ((op>=29 && op<=37) || op==39 || op==40 || op==42));
+        enforce(!closed && orbSize && ((op>=29 && op<=37) || op==39 || op==40 || op==42 || op==43));
         if(op==36 || op==37 || op==40)call(Request(Op.vision,width,height,op,param,orbStorage,orbResults));
         else call(Request(Op.vision,width,height,op,param,orbInput,orbStorage));
     }
@@ -464,21 +464,38 @@ final class Context {
         enforce(!closed && output.length && output.length<=(pairs?16400:orbSize));
         call(Request(Op.download,cast(uint)output.length,1,0,0,pairs?orbResults:orbStorage,null,output.ptr));
     }
-    package void visionRun(uint[] input,uint[] output,VisionStep[] steps){
-        import std.algorithm : max,swap;
-        enforce(!closed && (activeBackend==Backend.vulkan || activeBackend==Backend.directX12));
-        auto size=max(input.length,output.length);
-        enforce(size && size<=(1u<<25));
+    private void* frontSpectrum,backSpectrum;
+    private uint spectrumWords;
+    package void spectrumUpload(uint[] input,uint size){
+        enforce(!closed && input.length && input.length<=size && size<=(1u<<25));
+        spectrumWords=0;
         reset();
-        auto a=acquire(cast(uint)size,1),b=acquire(cast(uint)size,1);
-        call(Request(Op.upload,cast(uint)input.length,1,0,0,null,a,input.ptr));
-        foreach(step;steps){
-            call(Request(Op.vision,step.width,step.height,step.op,step.param,a,b));
-            swap(a,b);
-        }
-        call(Request(Op.download,cast(uint)output.length,1,0,0,a,null,output.ptr));
+        frontSpectrum=acquire(size,1);
+        backSpectrum=acquire(size,1);
+        call(Request(Op.upload,cast(uint)input.length,1,0,0,null,frontSpectrum,input.ptr));
+        spectrumWords=size;
     }
-
+    package void spectrumApply(VisionStep[] steps){
+        import std.algorithm : swap;
+        enforce(!closed && spectrumWords);
+        scope(failure)spectrumWords=0;
+        foreach(step;steps){
+            call(Request(Op.vision,step.width,step.height,step.op,step.param,frontSpectrum,backSpectrum));
+            swap(frontSpectrum,backSpectrum);
+        }
+    }
+    package void spectrumRead(uint[] output){
+        enforce(!closed && output.length && output.length<=spectrumWords);
+        call(Request(Op.download,cast(uint)output.length,1,0,0,frontSpectrum,null,output.ptr));
+    }
+    package void visionRun(uint[] input,uint[] output,VisionStep[] steps){
+        import std.algorithm : max;
+        auto size=max(input.length,output.length);
+        enforce(size<=(1u<<25));
+        spectrumUpload(input,cast(uint)size);
+        spectrumApply(steps);
+        spectrumRead(output);
+    }
     private void* acquire(uint w, uint h) {
         size_t bytes = size_t(w) * h * 4;
         size_t best = pool.length;

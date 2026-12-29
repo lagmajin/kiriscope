@@ -9,7 +9,9 @@ import std.exception : enforce;
 /// Single-precision compute through Vulkan or DirectX 12.
 final class PortableVision {
     private alias Step=Context.VisionStep;
-    private Context ctx,orb;
+    private Context ctx,orb,spectrum;
+    private int fftWidth,fftHeight;
+    bool fusedPyramid=true;
     private Backend device;
     private string library;
     private int[2] limits;
@@ -30,10 +32,11 @@ final class PortableVision {
     void close(){
         if(closed)return;
         if(orb !is null)orb.close();
+        if(spectrum !is null)spectrum.close();
         ctx.close();closed=true;
     }
 
-    private void transform(uint[] data,int w,int h,bool cosine,bool inverse){
+    private Step[] plan(int w,int h,bool cosine,bool inverse){
         enforce(w>0 && h>0 && w<=16384 && h<=16384 && long(w)*h<=(1<<24));
         Step[] steps;
         if(cosine)steps~=Step(23,w,h,inverse);
@@ -66,7 +69,26 @@ final class PortableVision {
             }
         }
         if(cosine)steps~=Step(24,w,h,inverse);
-        ctx.visionRun(data,data,steps);
+        return steps;
+    }
+    private void transform(uint[] data,int w,int h,bool cosine,bool inverse){
+        ctx.visionRun(data,data,plan(w,h,cosine,inverse));
+    }
+    /// Upload a row-major interleaved complex plane. Independent of one-shot calls.
+    void stageSpectrum(float[] samples,int w,int h){
+        enforce(!closed && w>0 && h>0 && w<=16384 && h<=16384 &&
+                2L*w*h==samples.length && samples.length<=(1u<<25));
+        if(spectrum is null)spectrum=Context.open(device,library);
+        spectrum.spectrumUpload(cast(uint[])samples,cast(uint)samples.length);
+        fftWidth=w;fftHeight=h;
+    }
+    void residentFFT(bool inverse=false){
+        enforce(!closed && fftWidth>0);
+        spectrum.spectrumApply(plan(fftWidth,fftHeight,false,inverse));
+    }
+    void readSpectrum(float[] samples){
+        enforce(!closed && fftWidth>0 && samples.length==2L*fftWidth*fftHeight);
+        spectrum.spectrumRead(cast(uint[])samples);
     }
     /// Interleaved real/imaginary FP32 pairs, row-major.
     void fft32InPlace(float[] samples,int w,int h,bool inverse=false){
@@ -114,7 +136,7 @@ final class PortableVision {
             uint param=slot|((limit-1)<<1)|(threshold<<13)|(l<<21)|((levels-1)<<26);
             if(w<33 || h<33){orb.orbDispatch(29,w,h,param);break;}
             if(!parallelSelection)param|=0x80000000u;
-            if(batchOrb)orb.orbDispatch(cooperativeDescriptors?42:39,w,h,param);
+            if(batchOrb)orb.orbDispatch(cooperativeDescriptors?(fusedPyramid?43:42):39,w,h,param);
             else foreach(op;29..36)orb.orbDispatch(op,w,h,param);
             factor*=1.2;
         }

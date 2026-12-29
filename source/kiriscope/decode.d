@@ -92,7 +92,8 @@ struct DisplaySettings {
     float white=203, peak=1000, exposure=0;
 }
 
-enum NvTarget { directX11, directX12 }
+/// encodeOnly skips the RGBA texture. The frame exposes only the borrowed decoder mapping.
+enum NvTarget { directX11, directX12, encodeOnly }
 
 /// Borrowed NVDEC mapping and DirectX RGBA32F texture until next() or close().
 /// Pitch is in bytes. P016 contains the ten most significant bits.
@@ -144,10 +145,10 @@ final class NvBridge {
         enforce(!plugin.symbol!Color("kiri_nv_color")(state,cfg.mode,cfg.white,cfg.peak,cfg.exposure),"Invalid display settings");
         if(current.texture)refresh();
     }
-    /// Start after the first successful next(). Requires DirectX 12.
+    /// Start after the first successful next(). Requires DirectX 12 or encodeOnly.
     void beginEncode(int fpsNum,int fpsDen,int qp=18,int buffers=1){
         enforce(buffers>=1 && buffers<=3);
-        enforce(state && current.texture && !encoder);
+        enforce(state && current.luma && !encoder);
         submit=plugin.symbol!Submit("kiri_hevc_frame");
         finish=plugin.symbol!Finish("kiri_hevc_close");
         char[512] error;
@@ -160,18 +161,18 @@ final class NvBridge {
             enforce(!plugin.symbol!Configure("kiri_hevc_buffers")(encoder,buffers,error.ptr),error.ptr.fromStringz.idup);
         }
     }
-    /// Return one owned HEVC Annex B packet for the current texture.
+    /// Return one owned HEVC Annex B packet for the current frame.
     ubyte[] encodeFrame(){
-        enforce(encoder && current.texture && !pending);
+        enforce(encoder && current.luma && !pending);
         const(ubyte)* data;
         char[512] error;
         int n=submit(encoder,state,&data,error.ptr);
         enforce(n>0,error.ptr.fromStringz.idup);
         return data[0..n].dup;
     }
-    /// Pack the current texture, then encode in parallel with next().
+    /// Pack the current frame, then encode in parallel with next().
     void queueEncode(bool deferPack=false){
-        enforce(encoder && current.texture && pending<capacity);
+        enforce(encoder && current.luma && pending<capacity);
         char[512] error;
         enforce(!plugin.symbol!QueueFrame(deferPack?"kiri_hevc_defer":"kiri_hevc_queue")(encoder,state,error.ptr),error.ptr.fromStringz.idup);
         pending++;

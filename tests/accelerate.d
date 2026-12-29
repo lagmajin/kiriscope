@@ -14,8 +14,13 @@ void main(){
         auto v=new float[2*w*h];
         foreach(i,x;z){v[2*i]=cast(float)x.re;v[2*i+1]=cast(float)x.im;}
         auto original=v.dup;
+        gpu.stageSpectrum(v,w,h);
+        gpu.residentFFT();
         gpu.fft32InPlace(v,w,h);
         gpu.fft32InPlace(v,w,h,true);
+        foreach(j,x;v)enforce(abs(x-original[j])<0.00001);
+        gpu.residentFFT(true);
+        gpu.readSpectrum(v);
         foreach(j,x;v)enforce(abs(x-original[j])<0.00001);
         auto cpu=a.dct2(),dev=gpu.dct2(a),back=gpu.dct2(dev,true);
         auto f=z.dup,g=z.dup;

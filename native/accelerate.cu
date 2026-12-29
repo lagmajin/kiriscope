@@ -348,9 +348,10 @@ __global__ void normalize32(cufftComplex* z,int n){
     int i=blockIdx.x*blockDim.x+threadIdx.x;
     if(i<n){z[i].x/=n;z[i].y/=n;}
 }
-KAPI int kiri_fft32(Session* s,cufftComplex* data,int w,int h,int inverse){
-    if(!s||!data||w<1||h<1||int64_t(w)*h>(1<<26))return -1;
+KAPI int kiri_spectrum(Session* s,cufftComplex* data,int w,int h,int op){
+    if(!s||op<0||op>3||((op==0||op==3)&&!data)||w<1||h<1||int64_t(w)*h>(1<<26))return -1;
     try{
+        if(op && (!s->fp32.p||w!=s->singleW||h!=s->singleH))return -1;
         if(w!=s->singleW||h!=s->singleH){
             if(s->single)cufftDestroy(s->single);
             s->single=0;s->singleW=s->singleH=0;
@@ -358,10 +359,18 @@ KAPI int kiri_fft32(Session* s,cufftComplex* data,int w,int h,int inverse){
             s->singleW=w;s->singleH=h;
         }
         int n=w*h;
-        s->fp32.upload(data,n);
+        if(!op){s->fp32.upload(data,n);return 0;}
+        if(op==3){s->fp32.read(data,n);return 0;}
+        bool inverse=op==2;
         if(cufftExecC2C(s->single,s->fp32.p,s->fp32.p,inverse?CUFFT_INVERSE:CUFFT_FORWARD))return -3;
         if(inverse)normalize32<<<(n+255)/256,256>>>(s->fp32.p,n);
-        s->fp32.read(data,n);
+        if(cudaStreamSynchronize(0)!=cudaSuccess)return -5;
         return int(cudaGetLastError());
     }catch(...){return -4;}
+}
+
+KAPI int kiri_fft32(Session* s,cufftComplex* data,int w,int h,int inverse){
+    int status=kiri_spectrum(s,data,w,h,0);
+    if(!status)status=kiri_spectrum(s,nullptr,w,h,inverse?2:1);
+    return status?status:kiri_spectrum(s,data,w,h,3);
 }

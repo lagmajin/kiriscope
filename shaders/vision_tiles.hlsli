@@ -103,14 +103,37 @@ uint rotatedSample(uint pos,uint t,float a,float b){
     float2 q=float2(asint(src[2+2*t]),asint(src[3+2*t]));
     float2 d=float2(a*q.x-b*q.y,b*q.x+a*q.y);
     int2 delta=int2(sign(d)*floor(abs(d)+0.5));
-    return dst[PLANES+w*h+pos+delta.x+delta.y*int(w)];
+    return dst[PLANES+(sobel==46?3:1)*w*h+pos+delta.x+delta.y*int(w)];
 }
 
 void residentFeatures(uint2 loc,uint groupX,uint lane){
     uint n=w*h,i=loc.y*w+loc.x,slot=level&1;
     uint cap=((level>>1)&4095)+1,octave=(level>>21)&31,levels=1+((level>>26)&31);
     uint bank=POINTS+slot*4096*12;
-    if(sobel<32){
+    if(sobel==43){
+        // Load a 16x16 output tile plus the three-pixel Gaussian halo.
+        uint2 origin=loc/16*16;
+        for(uint j=lane;j<484;j+=256){
+            uint x=reflectOrb(int(origin.x+j%22)-3,int(w));
+            uint y=reflectOrb(int(origin.y+j/22)-3,int(h));
+            fftTile[j].x=float(orbResample(uint2(x,y)));
+        }
+        GroupMemoryBarrierWithGroupSync();
+        for(uint k=lane;k<352;k+=256){
+            float sum=0;
+            [unroll]for(int t=-3;t<=3;t++)
+                sum+=weightsOrb[abs(t)]*fftTile[k/16*22+k%16+3+t].x;
+            fftTile[484+k].x=sum;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        if(loc.x>=w||loc.y>=h)return;
+        if(i==0&&octave==0)dst[slot]=0;
+        dst[PLANES+i]=uint(fftTile[(lane/16+3)*22+lane%16+3].x);
+        float sum=0;
+        [unroll]for(int t=-3;t<=3;t++)
+            sum+=weightsOrb[abs(t)]*fftTile[484+lane+(t+3)*16].x;
+        dst[PLANES+3*n+i]=uint(sum+0.5);
+    }else if(sobel<32 || sobel==44){
         if(loc.x>=w||loc.y>=h)return;
         if(sobel==29){
             if(i==0&&octave==0)dst[slot]=0;
@@ -126,12 +149,13 @@ void residentFeatures(uint2 loc,uint groupX,uint lane){
                 }
             }
             dst[PLANES+2*n+i]=s;
+            if(sobel==44)return;
             float sum=0;
             [unroll]for(int t=-3;t<=3;t++)
                 sum+=weightsOrb[abs(t)]*dst[PLANES+loc.y*w+reflectOrb(int(loc.x)+t,int(w))];
             dst[PLANES+3*n+i]=asuint(sum);
         }
-    }else if(sobel==32){
+    }else if(sobel==32 || sobel==45){
         // Contiguous stripes preserve the row-major tie break within each score.
         histogram[lane]=0;
         GroupMemoryBarrierWithGroupSync();
@@ -141,6 +165,7 @@ void residentFeatures(uint2 loc,uint groupX,uint lane){
             if(idx<n){
                 uint s=dst[PLANES+2*n+idx];
                 if(s)InterlockedAdd(histogram[s],1);
+                if(sobel==45)continue;
                 float sum=0;
                 [unroll]for(int t=-3;t<=3;t++)
                     sum+=weightsOrb[abs(t)]*asfloat(dst[PLANES+3*n+reflectOrb(int(idx/w)+t,int(h))*w+idx%w]);
@@ -202,7 +227,7 @@ void residentFeatures(uint2 loc,uint groupX,uint lane){
                 }
             }
         }
-    }else if(sobel==42){
+    }else if(sobel==42 || sobel==46){
         // One point per workgroup, one binary test per lane.
         if(groupX>=min(cap,dst[4]) || dst[3]+groupX>=cap)return;
         uint base=bank+12*(dst[3]+groupX);

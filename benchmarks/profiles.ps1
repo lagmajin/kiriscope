@@ -12,9 +12,11 @@ ldc2 -O3 -release -fp-contract=off -Isource tests/profiles.d (Get-ChildItem sour
 ./build/tone.exe $InputPQ aces
 ./build/tone.exe $InputPQ icc "$env:windir/System32/spool/drivers/color/sRGB Color Space Profile.icm" $DisplayP3
 ./build/tone.exe $InputPQ adaptive "$env:windir/System32/spool/drivers/color/sRGB Color Space Profile.icm" $DisplayP3
+./build/tone.exe $InputPQ auto "$env:windir/System32/spool/drivers/color/sRGB Color Space Profile.icm" $DisplayP3
 ./build/uhd.exe
+./build/resident_fft.exe
 $hashes=@{}
-foreach($mode in 'sync','async','double','triple','event'){
+foreach($mode in 'sync','async','double','triple','event','direct'){
     $options=@($InputPQ,$FpsNum,$FpsDen,3)
     if($mode -ne 'sync'){$options+=$mode}
     ./build/stream.exe @options
