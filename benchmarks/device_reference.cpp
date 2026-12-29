@@ -95,6 +95,8 @@ API double refOrb(Oracle* r,int w,int h,uchar* x,uchar* y,Pair* out,int* count){
 // Readback for correctness is intentionally outside the timed section.
 API double refColor(Oracle* ref,const void* ptr,int pitch,int w,int h,int transfer,float* rgba){
     try{
+        bool tone=transfer==116; // benchmark-only PQ -> Rec.709
+        if(tone)transfer=16;
         G y(h,w,CV_16UC1,const_cast<void*>(ptr),pitch);
         G uv(h/2,w/2,CV_16UC2,(uchar*)ptr+size_t(h)*pitch,pitch);
         auto& p=ref->pool;
@@ -123,6 +125,39 @@ API double refColor(Oracle* ref,const void* ptr,int pitch,int w,int h,int transf
                 p[12].convertTo(p[13],CV_32F,1./12,.28466892/12);
                 g::compare(x,cv::Scalar::all(.5),p[14],cv::CMP_GT);
                 p[13].copyTo(out,p[14]);
+            }
+        }
+        if(tone){
+            const double mat[][3]={{1.660491,-.587641,-.072850},{-.124550,1.132900,-.008350},{-.018151,-.100579,1.118730}};
+            for(int i=0;i<3;i++){
+                g::addWeighted(p[16],mat[i][0],p[17],mat[i][1],0,p[i]);
+                g::addWeighted(p[i],1,p[18],mat[i][2],0,p[i]);
+            }
+            auto& y709=p[3];auto& mapped=p[4];auto& k=p[5];
+            g::addWeighted(p[0],.2126,p[1],.7152,0,y709);
+            g::addWeighted(y709,1,p[2],.0722,0,y709);
+            g::max(y709,1e-9,p[6]);
+            y709.convertTo(p[7],CV_32F,10000./203);
+            p[7].convertTo(p[8],CV_32F,.203*.203,1);
+            p[7].convertTo(p[9],CV_32F,1,1);
+            g::multiply(p[7],p[8],mapped);
+            g::divide(mapped,p[9],mapped);g::min(mapped,1.,mapped);
+            g::divide(mapped,p[6],k);
+            for(int i=0;i<3;i++){
+                g::subtract(p[i],y709,p[i]);
+                p[i].convertTo(p[7],CV_32F,-1);
+                g::max(p[7],1e-12,p[7]);g::divide(mapped,p[7],p[8]);g::min(k,p[8],k);
+                mapped.convertTo(p[7],CV_32F,-1,1);
+                g::max(p[i],1e-12,p[8]);g::divide(p[7],p[8],p[9]);g::min(k,p[9],k);
+            }
+            g::compare(y709,cv::Scalar::all(1e-9),p[10],cv::CMP_LE);
+            for(int i=0;i<3;i++){
+                g::multiply(k,p[i],p[7]);g::add(mapped,p[7],p[7]);
+                g::max(p[7],0.,p[7]);g::min(p[7],1.,p[7]);
+                g::pow(p[7],.45,p[8]);p[8].convertTo(p[16+i],CV_32F,1.099,-.099);
+                g::compare(p[7],cv::Scalar::all(.018),p[9],cv::CMP_LT);
+                p[7].convertTo(p[8],CV_32F,4.5);p[8].copyTo(p[16+i],p[9]);
+                p[16+i].setTo(cv::Scalar::all(0),p[10]);
             }
         }
         p[19].create(h,w,CV_32F);p[19].setTo(cv::Scalar::all(1));

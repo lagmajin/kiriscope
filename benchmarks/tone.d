@@ -1,0 +1,40 @@
+import kiriscope;
+import std.stdio,std.exception,std.algorithm,std.math,std.datetime.stopwatch;
+extern(C) void* refBegin();
+extern(C) void refEnd(void*);
+extern(C) double refColor(void*,const(void)*,int,int,int,int,float*);
+void main(string[] args){
+    auto cv=refBegin();
+    enforce(cv !is null);
+    scope(exit)refEnd(cv);
+    auto b=new NvBridge("build/kiri_nv.dll",args[1],NvTarget.directX12);
+    scope(exit)b.close();
+    b.setDisplay(DisplaySettings(DisplayMode.rec709));
+    NvFrame f;
+    writeln("frame,kiri_us,opencv_cuda_us,mae_rgb,max_rgb");
+    foreach(i;0..144){
+        enforce(b.next(f) && f.transfer==16 && f.primaries==9 && f.bits==10 && !f.fullRange);
+        if(i!=0 && i!=72 && i!=143)continue;
+        double[8] a,c;
+        foreach(j;0..8){
+            auto timer=StopWatch(AutoStart.yes);
+            b.refresh();
+            a[j]=timer.peek.total!"nsecs"/1000.;
+            c[j]=refColor(cv,f.luma,f.pitch,f.width,f.height,116,null);
+            enforce(c[j]>=0);
+        }
+        sort(a[1..$]);sort(c[1..$]);
+        auto img=b.download();
+        auto other=Mat32f(f.width,f.height,4);
+        enforce(refColor(cv,f.luma,f.pitch,f.width,f.height,116,other.pixels.ptr)>=0);
+        double err=0,total=0;
+        foreach(k,v;img.pixels){
+            if(k%4==3)continue;
+            double diff=abs(v-other.pixels[k]);
+            enforce(isFinite(diff));
+            total+=diff;err=max(err,diff);
+        }
+        writefln("%d,%.2f,%.2f,%.9g,%.9g",i,a[4],c[4],total/(3*f.width*f.height),err);
+        enforce(err<.002);
+    }
+}

@@ -34,7 +34,7 @@ void main(){
     auto log=File("build/device.csv","w");
     log.writeln("op,width,height,backend,us,max_vs_double,max_vs_cv");
     enum names=["opencv_cuda","cuda","vulkan","dx12"];
-    enum spectrumNames=["opencv_cuda","cuda","vulkan","dx12","cuda32"];
+    enum spectrumNames=["opencv_cuda","cuda","vulkan","dx12","cuda32","vulkan_global","dx12_global"];
     foreach(shape;[[256,256],[320,180],[640,360],[257,127]])foreach(cosine;[false,true]){
         int w=shape[0],h=shape[1],n=w*h;
         auto plane=Mat64f(w,h);
@@ -67,7 +67,8 @@ void main(){
                 us=measure({temp[]=floats[];cu.fft32InPlace(temp,w,h);});
                 foreach(j,x;temp)result[j]=x;
             }else{
-                auto g=index==2?vk:dx;
+                auto g=(index==2||index==5)?vk:dx;
+                if(index!=1)g.sharedMemory=index<5;
                 auto input=z.dup;
                 Mat64f dst;
                 us=measure({
@@ -119,7 +120,8 @@ void main(){
                             m=cu.readMatches();p=cu.readPoints(0);q=cu.readPoints(1);
                         }else{
                             auto g=index==2?vk:dx;
-                            p=g.detectOrb(a);q=g.detectOrb(b);m=g.matchOrb(p,q,true,64);
+                            g.stageOrb(0,a);g.stageOrb(1,b);g.pairOrb();
+                            m=g.readMatches();p=g.readPoints(0);q=g.readPoints(1);
                         }
                     });
                     foreach(r;m){

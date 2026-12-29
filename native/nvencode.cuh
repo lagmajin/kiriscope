@@ -1,0 +1,157 @@
+// Main10 Annex B low-delay encoder, with one CUDA P010 surface.
+#include <vector>
+namespace {
+__device__ float encodeHdr(float x,int transfer){
+    x=unit(x);
+    if(transfer==18)return x<=1.f/12?sqrtf(3*x):.17883277f*logf(12*x-.28466892f)+.55991073f;
+    float p=powf(x,2610.f/16384);
+    return powf((3424.f+2413.f*32*p)/(4096.f+2392.f*32*p),2523.f/32);
+}
+__global__ void pack420(cudaSurfaceObject_t image,unsigned short* out,int stride,int w,int h,int transfer){
+    int x=2*(blockIdx.x*blockDim.x+threadIdx.x),y=2*(blockIdx.y*blockDim.y+threadIdx.y);
+    if(x>=w||y>=h)return;
+    float kr=transfer==1?.2126f:.2627f,kb=transfer==1?.0722f:.0593f;
+    float cb=0,cr=0;
+    #pragma unroll
+    for(int j=0;j<2;j++)for(int i=0;i<2;i++){
+        float4 v=surf2Dread<float4>(image,(x+i)*sizeof(float4),y+j);
+        if(transfer!=1){
+            v.x=encodeHdr(v.x,transfer);v.y=encodeHdr(v.y,transfer);v.z=encodeHdr(v.z,transfer);
+        }
+        float l=kr*v.x+(1-kr-kb)*v.y+kb*v.z;
+        cb+=(v.z-l)/(2*(1-kb));cr+=(v.x-l)/(2*(1-kr));
+        out[(y+j)*stride+x+i]=__float2uint_rn(64+876*unit(l))<<6;
+    }
+    auto uv=out+(h+y/2)*stride+x;
+    uv[0]=__float2uint_rn(512+224*cb)<<6;
+    uv[1]=__float2uint_rn(512+224*cr)<<6;
+}
+struct Hevc {
+    HMODULE lib=nullptr;
+    NV_ENCODE_API_FUNCTION_LIST api{};
+    void* session=nullptr;
+    NV_ENC_REGISTERED_PTR registered=nullptr;
+    NV_ENC_OUTPUT_PTR stream=nullptr;
+    NV_ENC_INPUT_PTR mapped=nullptr;
+    unsigned short* pixels=nullptr;
+    size_t pitch=0;
+    int width=0,height=0,transfer=0;
+    uint64_t count=0;
+    bool finished=false;
+    std::vector<unsigned char> packet;
+    ~Hevc(){
+        if(mapped)api.nvEncUnmapInputResource(session,mapped);
+        if(stream)api.nvEncDestroyBitstreamBuffer(session,stream);
+        if(registered)api.nvEncUnregisterResource(session,registered);
+        if(session)api.nvEncDestroyEncoder(session);
+        if(pixels)cudaFree(pixels);
+        if(lib)FreeLibrary(lib);
+    }
+    void ok(NVENCSTATUS status,const char* what){
+        if(status!=NV_ENC_SUCCESS){
+            char msg[256];
+            snprintf(msg,sizeof(msg),"%s (NVENC %d)",what,int(status));
+            throw std::runtime_error(msg);
+        }
+    }
+    static int profile(Bridge* s){
+        require(s&&s->meta.luma,"Decode a frame before starting the encoder");
+        if(s->color.mode==2)return 1;
+        require(s->color.mode==0 && s->meta.primaries==9 && (s->meta.transfer==16||s->meta.transfer==18),
+            "Select Rec.709 output or BT.2020 PQ/HLG source-linear output");
+        return s->meta.transfer;
+    }
+    void init(Bridge* s,int fpsNum,int fpsDen,int qp){
+        require(fpsNum>0&&fpsDen>0&&qp>=0&&qp<=51,"Invalid encoder options");
+        width=s->meta.width;height=s->meta.height;transfer=profile(s);
+        lib=LoadLibraryExW(L"nvEncodeAPI64.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+        require(lib,"NVENC unavailable");
+        auto create=reinterpret_cast<decltype(&NvEncodeAPICreateInstance)>(GetProcAddress(lib,"NvEncodeAPICreateInstance"));
+        require(create,"NVENC API unavailable");
+        api.version=NV_ENCODE_API_FUNCTION_LIST_VER;
+        ok(create(&api),"Create API");
+        CUcontext context=nullptr;
+        require(cuCtxGetCurrent(&context)==CUDA_SUCCESS && context,"CUDA context unavailable");
+        NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS open{};
+        open.version=NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER;
+        open.apiVersion=NVENCAPI_VERSION;open.device=context;open.deviceType=NV_ENC_DEVICE_TYPE_CUDA;
+        ok(api.nvEncOpenEncodeSessionEx(&open,&session),"Open session");
+        NV_ENC_INITIALIZE_PARAMS config{};
+        config.version=NV_ENC_INITIALIZE_PARAMS_VER;
+        config.encodeGUID=NV_ENC_CODEC_HEVC_GUID;config.presetGUID=NV_ENC_PRESET_P3_GUID;
+        config.tuningInfo=NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
+        NV_ENC_PRESET_CONFIG preset{};
+        preset.version=NV_ENC_PRESET_CONFIG_VER;preset.presetCfg.version=NV_ENC_CONFIG_VER;
+        ok(api.nvEncGetEncodePresetConfigEx(session,config.encodeGUID,config.presetGUID,config.tuningInfo,&preset),"Get HEVC preset");
+        auto& cfg=preset.presetCfg;
+        config.encodeWidth=config.darWidth=width;config.encodeHeight=config.darHeight=height;
+        config.frameRateNum=fpsNum;config.frameRateDen=fpsDen;
+        config.enablePTD=1;config.encodeConfig=&cfg;
+        cfg.profileGUID=NV_ENC_HEVC_PROFILE_MAIN10_GUID;
+        cfg.frameIntervalP=1;cfg.gopLength=60;
+        auto& rc=cfg.rcParams;
+        rc.rateControlMode=NV_ENC_PARAMS_RC_CONSTQP;
+        rc.constQP.qpInterP=rc.constQP.qpInterB=rc.constQP.qpIntra=qp;
+        rc.enableLookahead=0;rc.lookaheadDepth=0;rc.zeroReorderDelay=1;
+        auto& hevc=cfg.encodeCodecConfig.hevcConfig;
+        hevc.inputBitDepth=hevc.outputBitDepth=NV_ENC_BIT_DEPTH_10;
+        hevc.chromaFormatIDC=1;hevc.repeatSPSPPS=1;hevc.idrPeriod=60;
+        auto& vui=hevc.hevcVUIParameters;
+        vui.videoSignalTypePresentFlag=vui.colourDescriptionPresentFlag=1;
+        vui.videoFullRangeFlag=0;vui.videoFormat=NV_ENC_VUI_VIDEO_FORMAT(5);
+        vui.colourPrimaries=transfer==1?NV_ENC_VUI_COLOR_PRIMARIES_BT709:NV_ENC_VUI_COLOR_PRIMARIES_BT2020;
+        vui.transferCharacteristics=NV_ENC_VUI_TRANSFER_CHARACTERISTIC(transfer);
+        vui.colourMatrix=transfer==1?NV_ENC_VUI_MATRIX_COEFFS_BT709:NV_ENC_VUI_MATRIX_COEFFS_BT2020_NCL;
+        ok(api.nvEncInitializeEncoder(session,&config),"Initialize Main10");
+        check(cudaMallocPitch(&pixels,&pitch,width*2,height*3/2));
+        NV_ENC_REGISTER_RESOURCE reg{};reg.version=NV_ENC_REGISTER_RESOURCE_VER;
+        reg.resourceType=NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR;
+        reg.width=width;reg.height=height;reg.pitch=unsigned(pitch);reg.resourceToRegister=pixels;
+        reg.bufferFormat=NV_ENC_BUFFER_FORMAT_YUV420_10BIT;reg.bufferUsage=NV_ENC_INPUT_IMAGE;
+        ok(api.nvEncRegisterResource(session,&reg),"Register CUDA P010");
+        registered=reg.registeredResource;
+        NV_ENC_CREATE_BITSTREAM_BUFFER buf{};buf.version=NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
+        ok(api.nvEncCreateBitstreamBuffer(session,&buf),"Create bitstream buffer");stream=buf.bitstreamBuffer;
+    }
+    void submit(Bridge* s){
+        require(!finished && s->dx12 && profile(s)==transfer && width==s->meta.width && height==s->meta.height,"Changed frame format");
+        pack420<<<dim3((width+31)/32,(height+31)/32),dim3(16,16)>>>(s->shared.surface,pixels,int(pitch/2),width,height,transfer);
+        check(cudaGetLastError());check(cudaStreamSynchronize(0));
+        NV_ENC_MAP_INPUT_RESOURCE input{};input.version=NV_ENC_MAP_INPUT_RESOURCE_VER;input.registeredResource=registered;
+        ok(api.nvEncMapInputResource(session,&input),"Map NVENC input");mapped=input.mappedResource;
+        NV_ENC_PIC_PARAMS pic{};pic.version=NV_ENC_PIC_PARAMS_VER;
+        pic.pictureStruct=NV_ENC_PIC_STRUCT_FRAME;pic.inputBuffer=mapped;pic.outputBitstream=stream;
+        pic.inputWidth=width;pic.inputHeight=height;pic.inputPitch=unsigned(pitch);
+        pic.inputTimeStamp=count;pic.frameIdx=unsigned(count);pic.bufferFmt=input.mappedBufferFmt;
+        ok(api.nvEncEncodePicture(session,&pic),"Encode frame");
+        NV_ENC_LOCK_BITSTREAM lock{};lock.version=NV_ENC_LOCK_BITSTREAM_VER;lock.outputBitstream=stream;
+        ok(api.nvEncLockBitstream(session,&lock),"Wait for packet");
+        auto data=(unsigned char*)lock.bitstreamBufferPtr;
+        try{packet.assign(data,data+lock.bitstreamSizeInBytes);}
+        catch(...){api.nvEncUnlockBitstream(session,stream);throw;}
+        ok(api.nvEncUnlockBitstream(session,stream),"Unlock packet");
+        ok(api.nvEncUnmapInputResource(session,mapped),"Unmap input");mapped=nullptr;
+        count++;
+    }
+    void finish(){
+        if(finished)return;
+        NV_ENC_PIC_PARAMS pic{};pic.version=NV_ENC_PIC_PARAMS_VER;pic.encodePicFlags=NV_ENC_PIC_FLAG_EOS;
+        ok(api.nvEncEncodePicture(session,&pic),"Drain encoder");finished=true;
+    }
+};
+}
+API void* kiri_hevc_open(Bridge* s,int num,int den,int qp,char* error){
+    try{
+        require(s && s->dx12,"Encoding requires DirectX 12");
+        auto e=std::make_unique<Hevc>();e->init(s,num,den,qp);return e.release();
+    }catch(const std::exception& e){snprintf(error,512,"%s",e.what());return nullptr;}
+}
+API int kiri_hevc_frame(Hevc* e,Bridge* s,const unsigned char** data,char* error){
+    try{e->submit(s);*data=e->packet.data();return int(e->packet.size());}
+    catch(const std::exception& ex){snprintf(error,512,"%s",ex.what());return -1;}
+}
+API int kiri_hevc_close(Hevc* e,char* error){
+    std::unique_ptr<Hevc> owner(e);
+    try{e->finish();return 0;}
+    catch(const std::exception& ex){snprintf(error,512,"%s",ex.what());return -1;}
+}

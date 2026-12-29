@@ -85,6 +85,12 @@ final class ResidentDecoder {
 
 import kiriscope.mat : Mat32f;
 
+enum DisplayMode { sourceLinear, linear709, rec709, sRGB }
+struct DisplaySettings {
+    DisplayMode mode;
+    float white=203, peak=1000, exposure=0;
+}
+
 enum NvTarget { directX11, directX12 }
 
 /// Borrowed NVDEC mapping and DirectX RGBA32F texture until next() or close().
@@ -110,6 +116,42 @@ final class NvBridge {
     private Next advance;
     private Read read;
     private NvFrame current;
+    private alias Color=extern(C) int function(void*,int,float,float,float);
+    private alias Start=extern(C) void* function(void*,int,int,int,char*);
+    private alias Submit=extern(C) int function(void*,void*,const(ubyte)**,char*);
+    private alias Finish=extern(C) int function(void*,char*);
+    private void* encoder;
+    private Submit submit;
+    private Finish finish;
+    void setDisplay(DisplaySettings cfg){
+        enforce(state && !encoder);
+        enforce(!plugin.symbol!Color("kiri_nv_color")(state,cfg.mode,cfg.white,cfg.peak,cfg.exposure),"Invalid display settings");
+        if(current.texture)refresh();
+    }
+    /// Start after the first successful next(). Requires DirectX 12.
+    void beginEncode(int fpsNum,int fpsDen,int qp=18){
+        enforce(state && current.texture && !encoder);
+        submit=plugin.symbol!Submit("kiri_hevc_frame");
+        finish=plugin.symbol!Finish("kiri_hevc_close");
+        char[512] error;
+        encoder=plugin.symbol!Start("kiri_hevc_open")(state,fpsNum,fpsDen,qp,error.ptr);
+        enforce(encoder !is null,error.ptr.fromStringz.idup);
+    }
+    /// Return one owned HEVC Annex B packet for the current texture.
+    ubyte[] encodeFrame(){
+        enforce(encoder && current.texture);
+        const(ubyte)* data;
+        char[512] error;
+        int n=submit(encoder,state,&data,error.ptr);
+        enforce(n>0,error.ptr.fromStringz.idup);
+        return data[0..n].dup;
+    }
+    void finishEncode(){
+        if(!encoder)return;
+        char[512] error;
+        scope(exit)encoder=null;
+        enforce(!finish(encoder,error.ptr),error.ptr.fromStringz.idup);
+    }
     this(string library,string file,NvTarget target=NvTarget.directX11){
         enforce(file.length && !file.canFind(char(0)));
         plugin=new NativePlugin(library);
@@ -140,7 +182,7 @@ final class NvBridge {
         return image;
     }
     void close(){
-        if(state !is null)release(state);
-        state=null;plugin.close();
+        scope(exit){if(state !is null)release(state);state=null;plugin.close();}
+        finishEncode();
     }
 }

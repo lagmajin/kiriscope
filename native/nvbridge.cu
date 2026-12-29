@@ -5,6 +5,7 @@
 #include <d3d12.h>
 #include <wrl/client.h>
 #include <cuda.h>
+#include <ffnvcodec/nvEncodeAPI.h>
 #include <cuda_runtime.h>
 #include <cuda_d3d11_interop.h>
 #include <ffnvcodec/dynlink_nvcuvid.h>
@@ -39,8 +40,9 @@ __device__ float linear(float x,int type){
     if(type==13)return x<=.04045f?x/12.92f:powf((x+.055f)/1.055f,2.4f);
     return x<.081f?x/4.5f:powf((x+.099f)/1.099f,1.f/.45f);
 }
+#include "color_manage.cuh"
 template<class Sample>
-__global__ void convertFrame(Metadata m,cudaSurfaceObject_t target){
+__global__ void convertFrame(Metadata m,cudaSurfaceObject_t target,DisplayConfig config){
     int x=blockIdx.x*blockDim.x+threadIdx.x,y=blockIdx.y*blockDim.y+threadIdx.y;
     if(x>=m.width||y>=m.height)return;
     auto p=(const unsigned char*)m.luma;
@@ -55,10 +57,11 @@ __global__ void convertFrame(Metadata m,cudaSurfaceObject_t target){
     float kb=m.matrix==9?.0593f:m.matrix==1?.0722f:.114f;
     float r=Y+2*(1-kr)*V,b=Y+2*(1-kb)*U,g=(Y-kr*r-kb*b)/(1-kr-kb);
     float4 v=make_float4(linear(r,m.transfer),linear(g,m.transfer),linear(b,m.transfer),1);
-    surf2Dwrite(v,target,x*sizeof(float4),y);
+    surf2Dwrite(displayRGB(v,m,config),target,x*sizeof(float4),y);
 }
 #include "nvtexture12.cuh"
 struct Bridge {
+    DisplayConfig color;
     bool dx12=false;
     Shared12 shared;
     HMODULE lib=nullptr;
@@ -230,6 +233,7 @@ struct Bridge {
     }
     void render(){
         require(meta.luma,"No current frame");
+        require(!color.mode||meta.primaries==1||meta.primaries==2||meta.primaries==9||meta.primaries==12,"Unsupported color primaries");
         if(dx12){launch(shared.surface);return;}
         check(cudaGraphicsMapResources(1,&resource));
         cudaSurfaceObject_t surf=0;
@@ -244,8 +248,8 @@ struct Bridge {
     }
     void launch(cudaSurfaceObject_t surf){
         dim3 grid((meta.width+15)/16,(meta.height+15)/16);
-        if(meta.bits==10)convertFrame<unsigned short><<<grid,dim3(16,16)>>>(meta,surf);
-        else convertFrame<unsigned char><<<grid,dim3(16,16)>>>(meta,surf);
+        if(meta.bits==10)convertFrame<unsigned short><<<grid,dim3(16,16)>>>(meta,surf,color);
+        else convertFrame<unsigned char><<<grid,dim3(16,16)>>>(meta,surf,color);
         check(cudaGetLastError());check(cudaStreamSynchronize(0));
     }
     void download(float* dst){
@@ -278,3 +282,9 @@ API int kiri_nv_render(Bridge* s){
     try{s->render();return 0;}catch(...){return -1;}
 }
 API void kiri_nv_close(Bridge* s){delete s;}
+API int kiri_nv_color(Bridge* s,int mode,float white,float peak,float exposure){
+    if(!s||mode<0||mode>3||!(white>=1&&white<=peak&&peak<=10000&&exposure>=-16&&exposure<=16))return -1;
+    s->color={mode,white,peak,exposure};
+    return 0;
+}
+#include "nvencode.cuh"

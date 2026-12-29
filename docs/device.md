@@ -31,11 +31,14 @@ void runPortable(Mat8 a, Mat8 b, Mat64f plane, SpectrumValue[] z){
     g.fft2InPlace(z, plane.width, plane.height);
     g.fft2InPlace(z, plane.width, plane.height, true);
     auto restored = g.dct2(g.dct2(plane), true);
-    auto pairs = g.matchOrb(g.detectOrb(a), g.detectOrb(b), true, 64);
+    g.stageOrb(0,a);
+    g.stageOrb(1,b);
+    g.pairOrb(64);
+    auto pairs = g.readMatches();
 }
 ```
 
-DirectX 12では Backend.directX12 と build/kiri_dx12.dll を指定する。FFTと直交DCTは順逆対応。内部は単精度。FFTは因子ごとにStockhamの段を実行し、2本のバッファを交互に使う。軸長は最大16,384、全体は最大2²⁴画素。大きな素数では1段の計算量が増える。各段の送信と同期にコストがある。PortableVision のORBはFAST・非極大抑制・向き・記述子・距離探索をGPU、縮小と平滑化、候補順位付け、相互チェックをCPUで実行する。画像は各辺16,384以下、最大2²³画素。CUDA専用の fft32InPlace は実部・虚部の順に並ぶ float[] を受け取る。既存の fft2InPlace はCUDAで倍精度を維持する。
+DirectX 12では Backend.directX12 と build/kiri_dx12.dll を指定する。FFTと直交DCTは順逆対応。内部は単精度。FFTは因子ごとにStockhamの段を実行し、2本のバッファを交互に使う。軸長は最大16,384、全体は最大2²⁴画素。大きな素数では1段の計算量が増える。短い軸は共有メモリで段をまとめる。PortableVision のORBは入力後、縮小から相互チェックまでGPUで処理する。画像は各辺16,384以下、最大8,343,548画素。[新しい計測と動画出力](pipeline.md)を参照。以下の測定表は変更前の記録。CUDA専用の fft32InPlace は実部・虚部の順に並ぶ float[] を受け取る。既存の fft2InPlace はCUDAで倍精度を維持する。
 
 ## NVDECからDirectXへの受け渡し
 

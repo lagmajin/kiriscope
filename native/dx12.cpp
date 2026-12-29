@@ -228,7 +228,7 @@ struct Device {
     cmd->SetComputeRootUnorderedAccessView(1, dst->GetGPUVirtualAddress());
     uint constants[] = {w, h, sobel, level};
     cmd->SetComputeRoot32BitConstants(2, 4, constants, 0);
-    cmd->Dispatch(sobel >= 2 && sobel < 17 ? level : (w + 15) / 16, (h + 15) / 16, 1);
+    cmd->Dispatch(r.groupsX(),r.groupsY(),1);
 
     if(r.op!=11)end();
   }

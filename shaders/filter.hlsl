@@ -23,8 +23,11 @@ ConstantBuffer<Params> config : register(b0);
 #include "recovery.inc"
 #include "spatial.inc"
 #include "vision.hlsli"
+#include "vision_tiles.hlsli"
 [numthreads(16,16,1)]
 void main(uint3 p : SV_DispatchThreadID, uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
+    if (sobel==38) { tiledSpectrum(group.x,lane); return; }
+    if (sobel>=29) { residentFeatures(p.xy,group.x,lane); return; }
     if (sobel>=22) { visionPixel(p.xy); return; }
     if (sobel>=17) { spatial(group.x,group.y,lane,0); return; }
     if (sobel>=15) { recovery(group.x*256+lane,0); return; }

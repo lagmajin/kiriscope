@@ -3,6 +3,7 @@ import std.math : abs,pow,exp,isFinite;
 import std.algorithm : max,clamp;
 import std.stdio;
 import std.exception : enforce;
+import std.exception : collectException;
 double decode(double x,int transfer){
     x=clamp(x,0.,1.);
     if(transfer==18)return x<=.5?x*x/3:(exp((x-.55991073)/.17883277)+.28466892)/12;
@@ -53,5 +54,34 @@ void main(string[] args){
         }
         writeln("frames ",count," max ",worst);
         enforce(count==8 && worst<0.0002);
+        if(target!=NvTarget.directX12)continue;
+        foreach(mode;[DisplayMode.sourceLinear,DisplayMode.rec709]){
+            auto encoder=new NvBridge("build/kiri_nv.dll",file,target);
+            scope(exit)encoder.close();
+            enforce(collectException(encoder.beginEncode(60,1)) !is null);
+            enforce(collectException(encoder.setDisplay(DisplaySettings(mode,500,200))) !is null);
+            encoder.setDisplay(DisplaySettings(mode));
+            auto path="build/check.hevc";
+            auto output=File(path,"wb");
+            foreach(i;0..8){
+                enforce(encoder.next(f));
+                if(!i){
+                    encoder.beginEncode(60,1);
+                    enforce(collectException(encoder.setDisplay(DisplaySettings.init)) !is null);
+                }
+                output.rawWrite(encoder.encodeFrame());
+            }
+            encoder.finishEncode();
+            output.close();
+            auto check=new NvBridge("build/kiri_nv.dll",path,target);
+            scope(exit)check.close();
+            int decoded;
+            while(check.next(f)){
+                enforce(f.bits==10 && f.transfer==(mode==DisplayMode.rec709?1:transfer));
+                enforce(f.primaries==(mode==DisplayMode.rec709?1:9));
+                decoded++;
+            }
+            enforce(decoded==8);
+        }
     }
 }

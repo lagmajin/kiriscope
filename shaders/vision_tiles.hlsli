@@ -1,0 +1,209 @@
+// Vision workspaces use 32-bit words. Two feature banks of 4096 points.
+// [header|matches|points|nearest|256 x 256 histogram|four level planes]
+static const uint POINTS=8208, NEAREST=106512, HIST=114704, PLANES=180240;
+groupshared uint histogram[256];
+groupshared float2 fftTile[2048];
+
+void tiledSpectrum(uint row,uint lane){
+    bool column=(level&1)!=0,inv=(level&2)!=0;
+    uint len=column?h:w;
+    for(uint k=lane;k<len;k+=256)fftTile[k]=readZ(column?k*w+row:row*w+k);
+    GroupMemoryBarrierWithGroupSync();
+    uint span=1,bank=0;
+    [loop]while(span<len){
+        uint rem=len/span;
+        uint r=rem%2==0?2:(rem%3==0?3:(rem%5==0?5:7));
+        uint groupSize=r*span;
+        for(uint k=lane;k<len;k+=256){
+            uint j=k%groupSize,base=k/groupSize*span+j%span;
+            float2 v=fftTile[bank+base];
+            [loop]for(uint q=1;q<r;q++){
+                float theta=(inv?6.28318530718:-6.28318530718)*float((q*j)%groupSize)/groupSize;
+                v+=rotatePhase(fftTile[bank+base+q*(len/r)],theta);
+            }
+            fftTile[1024-bank+k]=v;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        bank=1024-bank;span=groupSize;
+    }
+    for(uint i=lane;i<len;i+=256)
+        writeZ(column?i*w+row:row*w+i,inv?fftTile[bank+i]/len:fftTile[bank+i]);
+}
+uint fetchGray(uint x,uint y){
+    uint idx=y*src[0]+x;
+    return (src[1026+idx/4]>>((idx%4)*8))&255;
+}
+uint orbResample(uint2 loc){
+    if(w==src[0] && h==src[1])return fetchGray(loc.x,loc.y);
+    if(w*h<=4194304){
+        uint2 denom=2*uint2(w,h);
+        uint2 num=(2*loc+1)*uint2(src[0],src[1])-uint2(w,h);
+        uint2 low=num/denom,high=min(low+1,uint2(src[0]-1,src[1]-1)),f=num%denom;
+        uint top=fetchGray(low.x,low.y)*(denom.x-f.x)+fetchGray(high.x,low.y)*f.x;
+        uint bot=fetchGray(low.x,high.y)*(denom.x-f.x)+fetchGray(high.x,high.y)*f.x;
+        return (top*(denom.y-f.y)+bot*f.y+2*w*h)/(4*w*h);
+    }
+    float2 p=(float2(loc)+0.5)*float2(src[0],src[1])/float2(w,h)-0.5;
+    uint2 l=uint2(max(p,0)),u=min(l+1,uint2(src[0]-1,src[1]-1));
+    float2 t=frac(max(p,0));
+    float a=lerp(float(fetchGray(l.x,l.y)),float(fetchGray(u.x,l.y)),t.x);
+    float b=lerp(float(fetchGray(l.x,u.y)),float(fetchGray(u.x,u.y)),t.x);
+    return uint(lerp(a,b,t.y)+0.5);
+}
+uint residentCorner(uint i,uint threshold){
+    if(i%w<16||i%w>=w-16||i/w<16||i/w>=h-16)return 0;
+    int center=int(dst[PLANES+i]),diff[16];uint hi=0,lo=0;
+    [unroll]for(uint t=0;t<16;t++){
+        int d=int(dst[PLANES+i+orbDX(t)+orbDX((t+12)&15)*int(w)])-center;
+        diff[t]=abs(d);
+        hi|=uint(d>int(threshold))<<t;lo|=uint(d< -int(threshold))<<t;
+    }
+    uint best=0;
+    for(uint mask=orbRuns(hi)|orbRuns(lo);mask;mask&=mask-1){
+        uint score=255,start=firstbitlow(mask);
+        [unroll]for(uint j=0;j<9;j++)score=min(score,uint(diff[(start+j)&15]));
+        best=max(best,score);
+    }
+    return best;
+}
+uint reflectOrb(int x,int len){return uint(x<0?-x:(x>=len?2*len-2-x:x));}
+static const float weightsOrb[4]={0.216105941,0.190712824,0.131074879,0.070159327};
+
+uint rotatedSample(uint pos,uint t,float a,float b){
+    float2 q=float2(asint(src[2+2*t]),asint(src[3+2*t]));
+    float2 d=float2(a*q.x-b*q.y,b*q.x+a*q.y);
+    int2 delta=int2(sign(d)*floor(abs(d)+0.5));
+    return dst[PLANES+w*h+pos+delta.x+delta.y*int(w)];
+}
+
+void residentFeatures(uint2 loc,uint groupX,uint lane){
+    uint n=w*h,i=loc.y*w+loc.x,slot=level&1;
+    uint cap=((level>>1)&4095)+1,octave=(level>>21)&31,levels=1+(level>>26);
+    uint bank=POINTS+slot*4096*12;
+    if(sobel<32){
+        if(loc.x>=w||loc.y>=h)return;
+        if(sobel==29){
+            if(i==0&&octave==0)dst[slot]=0;
+            dst[PLANES+i]=orbResample(loc);
+        }else if(sobel==30){
+            dst[PLANES+n+i]=residentCorner(i,(level>>13)&255);
+        }else{
+            uint s=dst[PLANES+n+i];
+            if(s){
+                [unroll]for(int j=-1;j<=1;j++)[unroll]for(int k=-1;k<=1;k++){
+                    uint other=i+j*int(w)+k,score=dst[PLANES+n+other];
+                    if(score>s||(score==s&&other<i))s=0;
+                }
+            }
+            dst[PLANES+2*n+i]=s;
+            float sum=0;
+            [unroll]for(int t=-3;t<=3;t++)
+                sum+=weightsOrb[abs(t)]*dst[PLANES+loc.y*w+reflectOrb(int(loc.x)+t,int(w))];
+            dst[PLANES+3*n+i]=asuint(sum);
+        }
+    }else if(sobel==32){
+        // Contiguous stripes preserve the row-major tie break within each score.
+        histogram[lane]=0;
+        GroupMemoryBarrierWithGroupSync();
+        uint stripe=(n+255)/256;
+        for(uint j=lane;j<stripe;j+=256){
+            uint idx=groupX*stripe+j;
+            if(idx<n){
+                uint s=dst[PLANES+2*n+idx];
+                if(s)InterlockedAdd(histogram[s],1);
+                float sum=0;
+                [unroll]for(int t=-3;t<=3;t++)
+                    sum+=weightsOrb[abs(t)]*asfloat(dst[PLANES+3*n+reflectOrb(int(idx/w)+t,int(h))*w+idx%w]);
+                dst[PLANES+n+idx]=uint(sum+0.5);
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+        dst[HIST+groupX*256+lane]=histogram[lane];
+    }else if(sobel==33){
+        uint count=0;
+        [loop]for(uint block=0;block<256;block++)count+=dst[HIST+block*256+lane];
+        histogram[lane]=count;
+        GroupMemoryBarrierWithGroupSync();
+        uint start=0;
+        [loop]for(uint s=lane+1;s<256;s++)start+=histogram[s];
+        if(lane==0){
+            float sum=1,t=1;
+            for(uint l=octave+1;l<levels;l++){t/=1.5;sum+=t;}
+            uint base=dst[slot],take=min(start,uint((cap-base)/sum+0.5));
+            dst[3]=base;dst[4]=take;dst[slot]=base+take;
+        }
+        [loop]for(uint b=0;b<256;b++){
+            uint addr=HIST+b*256+lane,v=dst[addr];
+            dst[addr]=start;start+=v;
+        }
+    }else if(sobel==34){
+        uint stripe=(n+255)/256;
+        [loop]for(uint j=lane*stripe;j<min(n,(lane+1)*stripe);j++){
+            uint s=dst[PLANES+2*n+j];
+            if(s){
+                uint addr=HIST+lane*256+s,rank=dst[addr];dst[addr]=rank+1;
+                if(rank<dst[4]){
+                    uint base=bank+12*(dst[3]+rank);
+                    dst[base]=j;dst[base+3]=(octave<<8)|s;
+                }
+            }
+        }
+    }else if(sobel==35){
+        uint index=groupX*256+lane;
+        if(index>=min(cap,dst[4])||dst[3]+index>=cap)return;
+        uint base=bank+12*(dst[3]+index),pos=dst[base];
+        if(pos>=n||pos%w<16||pos/w<16||pos%w>=w-16||pos/w>=h-16)return;
+        int mx=0,my=0;
+        [loop]for(int y=-15;y<=15;y++)[loop]for(int x=-15;x<=15;x++)if(x*x+y*y<=225){
+            int value=int(dst[PLANES+pos+y*int(w)+x]);mx+=x*value;my+=y*value;
+        }
+        float angle=(mx||my)?atan2(float(my),float(mx)):0;
+        float a,b;sincos(angle,b,a);
+        dst[base]=asuint((pos%w+0.5)*src[0]/w-0.5);
+        dst[base+1]=asuint((pos/w+0.5)*src[1]/h-0.5);
+        dst[base+2]=asuint(angle);
+        [loop]for(uint k=0;k<8;k++){
+            uint word=0;
+            [loop]for(uint bit=0;bit<32;bit++){
+                uint t=k*64+2*bit;
+                word|=uint(rotatedSample(pos,t,a,b)<rotatedSample(pos,t+1,a,b))<<bit;
+            }
+            dst[base+4+k]=word;
+        }
+    }else if(sobel==36){
+        // Each workgroup reads one immutable descriptor and reduces its best match.
+        uint from=groupX/4096,idx=groupX%4096;
+        if(idx>=min(src[from],4096u))return;
+        uint best=0xffffffff,len=min(src[1-from],4096u);
+        [loop]for(uint j=lane;j<len;j+=256){
+            uint dist=0;
+            [unroll]for(uint k=0;k<8;k++)dist+=countbits(
+                src[POINTS+12*groupX+4+k]^src[POINTS+12*((1-from)*4096+j)+4+k]);
+            best=min(best,(dist<<16)|j);
+        }
+        histogram[lane]=best;
+        GroupMemoryBarrierWithGroupSync();
+        [unroll]for(uint step=128;step>0;step>>=1){
+            if(lane<step)histogram[lane]=min(histogram[lane],histogram[lane+step]);
+            GroupMemoryBarrierWithGroupSync();
+        }
+        if(!lane)dst[8208+groupX]=histogram[0];
+    }else if(sobel==37){
+        uint n0=min(src[0],4096u),n1=min(src[1],4096u);
+        uint low=lane*16,high=min(low+16,n0);
+        uint mask=0;
+        [loop]for(uint j=low;j<high;j++){
+            uint word=dst[8208+j],other=word&65535;
+            if((word>>16)<=level && other<n1 && (dst[8208+4096+min(other,4095u)]&65535)==j)
+                mask|=1u<<(j-low);
+        }
+        histogram[lane]=countbits(mask);
+        GroupMemoryBarrierWithGroupSync();
+        uint start=0;
+        [loop]for(uint k=0;k<lane;k++)start+=histogram[k];
+        if(lane==255)dst[2]=start+histogram[255];
+        [loop]for(uint bit=0;bit<16;bit++)if(mask&(1u<<bit)){
+            dst[16+2*start]=low+bit;dst[17+2*start]=dst[8208+low+bit];start++;
+        }
+    }
+}

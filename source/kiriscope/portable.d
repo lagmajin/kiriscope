@@ -3,21 +3,30 @@ import kiriscope.compute : Context,Backend;
 import kiriscope.spectral : SpectrumValue;
 import kiriscope.mat : Mat64f,Mat8;
 import kiriscope.features : OrbPoint,BinaryMatch,pattern;
-import kiriscope.vectorops : VectorFilters;
-import kiriscope.cpu : CpuPipeline;
-import std.algorithm : min;
 import std.math : round;
 import std.exception : enforce;
 
 /// Single-precision compute through Vulkan or DirectX 12.
 final class PortableVision {
     private alias Step=Context.VisionStep;
-    private Context ctx;
+    private Context ctx,orb;
+    private Backend device;
+    private string library;
+    private int[2] limits;
+    private int width,height;
+    private bool paired;
+    private bool closed;
+    bool sharedMemory=true;
     this(Backend backend,string path){
         enforce(backend==Backend.vulkan || backend==Backend.directX12);
+        device=backend;library=path;
         ctx=Context.open(backend,path);
     }
-    void close(){ctx.close();}
+    void close(){
+        if(closed)return;
+        if(orb !is null)orb.close();
+        ctx.close();closed=true;
+    }
 
     private void transform(uint[] data,int w,int h,bool cosine,bool inverse){
         enforce(w>0 && h>0 && w<=16384 && h<=16384 && long(w)*h<=(1<<24));
@@ -25,6 +34,12 @@ final class PortableVision {
         if(cosine)steps~=Step(23,w,h,inverse);
         foreach(axis;0..2){
             int n=axis?h:w;
+            int tail=n;
+            foreach(f;[2,3,5,7])while(tail%f==0)tail/=f;
+            if(sharedMemory && n<=1024 && tail==1){
+                if(n>1)steps~=Step(38,w,h,cast(uint)(axis|(inverse?2:0)));
+                continue;
+            }
             for(int span=1;span<n;){
                 int remaining=n/span,r=2;
                 while(r<remaining && remaining%r)r++;
@@ -52,58 +67,71 @@ final class PortableVision {
         return dst;
     }
 
-    /// FAST, NMS and rotated BRIEF on GPU. Pyramid and ranking on CPU.
-    OrbPoint[] detectOrb(Mat8 src,int limit=500,int levels=4,int threshold=20){
-        enforce(!src.empty && src.channels==1 && limit>0 && limit<=65535 &&
-                levels>0 && levels<=32 && threshold>=0 && threshold<=255 &&
-                src.width<=16384 && src.height<=16384 && long(src.width)*src.height<=(1<<23));
-        auto cpu=new CpuPipeline(1);
-        scope(exit)cpu.close();
-        auto resize=new VectorFilters;
+    /// Two persistent banks. Changing dimensions invalidates both banks.
+    void stageOrb(int slot,const Mat8 src,int limit=500,int levels=4,int threshold=20){
+        enforce(!closed && (slot==0 || slot==1) && !src.empty && src.channels==1);
+        enforce(limit>0 && limit<=4096 && levels>0 && levels<=32 && threshold>=0 && threshold<=255);
+        enforce(src.width<=16384 && src.height<=16384 && long(src.width)*src.height<=((1<<25)-180240)/4);
+        if(orb is null)orb=Context.open(device,library);
+        if(width!=src.width || height!=src.height){
+            width=src.width;height=src.height;limits[]=0;
+        }
+        limits[slot]=0;paired=false;
+        int n=width*height;
+        auto input=new uint[1026+(n+3)/4];
+        input[0]=width;input[1]=height;
+        foreach(i,q;pattern){input[2+2*i]=cast(uint)q.x;input[3+2*i]=cast(uint)q.y;}
+        auto pixels=cast(ubyte[])input[1026..$];
+        foreach(y;0..height)pixels[y*width..(y+1)*width]=src.row(y)[];
+        orb.orbUpload(input,180240+4*n);
         double factor=1;
-        OrbPoint[] result;
         foreach(l;0..levels){
-            int w=cast(int)round(src.width/factor),h=cast(int)round(src.height/factor);
-            if(w<33 || h<33 || result.length>=limit)break;
-            Mat8 image,smooth;
-            if(l)resize.resizeInto(src,image,w,h);else image=src;
+            int w=cast(int)round(width/factor),h=cast(int)round(height/factor);
+            if(l && (w<33 || h<33))break;
+            uint param=slot|((limit-1)<<1)|(threshold<<13)|(l<<21)|((levels-1)<<26);
+            if(w<33 || h<33){orb.orbDispatch(29,w,h,param);break;}
+            foreach(op;29..36)orb.orbDispatch(op,w,h,param);
             factor*=1.2;
-            int n=w*h;
-            auto buffer=new uint[2*n+1024+limit];
-            foreach(y;0..h)foreach(x,p;image.row(y))buffer[y*w+x]=p;
-            auto scores=new uint[n];
-            ctx.visionRun(buffer[0..n],scores,[Step(25,w,h,threshold),Step(26,w,h,0)]);
-            size_t[256] offsets;
-            foreach(score;scores)if(score)offsets[score]++;
-            size_t count;
-            foreach_reverse(ref x;offsets){auto old=x;x=count;count+=old;}
-            double sum=1,t=1;
-            foreach(i;l+1..levels){t/=1.5;sum+=t;}
-            count=min(count,cast(size_t)round((limit-result.length)/sum));
-            if(!count)continue;
-            foreach(i,s;scores)if(s){
-                auto rank=offsets[s]++;
-                if(rank<count)buffer[2*n+1024+rank]=cast(uint)i;
-            }
-            cpu.gaussianInto(image,smooth,3,2);
-            foreach(i,x;smooth.pixels)buffer[n+i]=x;
-            foreach(i,p;pattern){
-                buffer[2*n+2*i]=cast(uint)p.x;
-                buffer[2*n+2*i+1]=cast(uint)p.y;
-            }
-            auto desc=new uint[9*count];
-            ctx.visionRun(buffer[0..2*n+1024+count],desc,[Step(27,w,h,cast(uint)count)]);
-            foreach(i;0..count){
-                uint j=buffer[2*n+1024+i];
-                union Angle {uint u;float f;}
-                Angle angle;angle.u=desc[9*i];
-                OrbPoint p=OrbPoint((j%w+0.5)*src.width/w-0.5,(j/w+0.5)*src.height/h-0.5,
-                                    angle.f,l,scores[j]);
-                foreach(k;0..4)p.bits[k]=desc[9*i+1+2*k]|(ulong(desc[9*i+2+2*k])<<32);
-                result~=p;
-            }
+        }
+        limits[slot]=limit;
+    }
+    void pairOrb(int maxDistance=64){
+        enforce(!closed && limits[0] && limits[1] && maxDistance>=0 && maxDistance<=256);
+        paired=false;
+        orb.orbDispatch(36,1,1,0);
+        orb.orbDispatch(37,1,1,maxDistance);
+        paired=true;
+    }
+    BinaryMatch[] readMatches(){
+        enforce(paired && !closed);
+        auto buf=new uint[16+2*limits[0]];
+        orb.orbDownload(buf,true);
+        enforce(buf[2]<=limits[0]);
+        auto result=new BinaryMatch[buf[2]];
+        foreach(i,ref m;result){
+            uint packed=buf[17+i*2];
+            m=BinaryMatch(buf[16+i*2],packed&65535,cast(int)(packed>>16));
         }
         return result;
+    }
+    OrbPoint[] readPoints(int slot){
+        enforce(!closed && (slot==0 || slot==1) && limits[slot]>0);
+        int start=8208+slot*4096*12;
+        auto buf=new uint[start+12*limits[slot]];
+        orb.orbDownload(buf);
+        enforce(buf[slot]<=limits[slot]);
+        auto result=new OrbPoint[buf[slot]];
+        auto fp=cast(float[])buf;
+        foreach(i,ref p;result){
+            auto j=start+i*12;
+            p=OrbPoint(fp[j],fp[j+1],fp[j+2],cast(int)(buf[j+3]>>8),cast(int)(buf[j+3]&255));
+            foreach(k;0..4)p.bits[k]=buf[j+4+2*k]|(ulong(buf[j+5+2*k])<<32);
+        }
+        return result;
+    }
+    OrbPoint[] detectOrb(Mat8 src,int limit=500,int levels=4,int threshold=20){
+        stageOrb(0,src,limit,levels,threshold);
+        return readPoints(0);
     }
 
     BinaryMatch[] matchOrb(const(OrbPoint)[] a,const(OrbPoint)[] b,bool mutual=true,int maxDistance=256){

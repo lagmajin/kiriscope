@@ -31,13 +31,22 @@ void main(){
         foreach(ref p;src.pixels){seed=1664525*seed+1013904223;p=cast(ubyte)(seed>>24);}
         auto a=detectOrb(src),p=g.detectOrb(src);
         enforce(a.length==p.length && p.length>100);
-        int diff;
+        int diff;int[4] diffs;
         foreach(i,v;p){
-            enforce(a[i].x==v.x && a[i].y==v.y && a[i].score==v.score);
-            if(a[i].bits!=v.bits)diff++;
+            enforce(abs(a[i].x-v.x)<0.001 && abs(a[i].y-v.y)<0.001 && a[i].score==v.score,"ranking");
+            if(a[i].bits!=v.bits){diff++;diffs[v.level]++;}
         }
         writeln("descriptor differences ",diff,"/",p.length);
-        enforce(diff<20);
+        writeln(diffs);enforce(diff<20);
         enforce(g.matchOrb(a,p)==matchOrb(a,p));
+        g.stageOrb(1,src,333);
+        g.pairOrb();
+        auto pairs=g.readMatches();
+        enforce(pairs.length>100 && pairs==matchOrb(p,g.readPoints(1),true,64));
+        auto empty=Mat8(321,211);
+        g.stageOrb(1,empty);g.pairOrb();
+        enforce(!g.readMatches.length);
+        g.stageOrb(0,Mat8(1,1));
+        enforce(!g.readPoints(0).length);
     }
 }

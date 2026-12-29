@@ -442,6 +442,28 @@ final class Context {
         counters.uploads++;counters.dispatches++;counters.downloads++;
     }
     package struct VisionStep {uint op,width,height,param;}
+    private void* orbInput,orbStorage,orbResults;
+    private size_t orbSize;
+    package void orbUpload(uint[] data,uint words){
+        enforce(!closed && data.length && words<=(1u<<25) && data.length<=words);
+        if(orbSize!=words){
+            reset();
+            orbInput=acquire(cast(uint)data.length,1);
+            orbStorage=acquire(words,1);
+            orbResults=acquire(16400,1);
+            orbSize=words;
+        }
+        call(Request(Op.upload,cast(uint)data.length,1,0,0,null,orbInput,data.ptr));
+    }
+    package void orbDispatch(uint op,uint width,uint height,uint param){
+        enforce(!closed && orbSize && op>=29 && op<=37);
+        if(op>=36)call(Request(Op.vision,width,height,op,param,orbStorage,orbResults));
+        else call(Request(Op.vision,width,height,op,param,orbInput,orbStorage));
+    }
+    package void orbDownload(uint[] output,bool pairs=false){
+        enforce(!closed && output.length && output.length<=(pairs?16400:orbSize));
+        call(Request(Op.download,cast(uint)output.length,1,0,0,pairs?orbResults:orbStorage,null,output.ptr));
+    }
     package void visionRun(uint[] input,uint[] output,VisionStep[] steps){
         import std.algorithm : max,swap;
         enforce(!closed && (activeBackend==Backend.vulkan || activeBackend==Backend.directX12));
