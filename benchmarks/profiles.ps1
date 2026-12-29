@@ -10,11 +10,12 @@ cl /nologo /std:c++17 /EHsc /MD /O2 /LD "/I$Prefix/include" native/profiles.cpp 
 ldc2 -O3 -release -fp-contract=off -Isource tests/profiles.d (Get-ChildItem source/kiriscope/*.d).FullName "$Prefix/lib/libpng16.lib" --of=build/profiles.exe
 ./build/profiles.exe "$env:windir/System32/spool/drivers/color/sRGB Color Space Profile.icm" $InputPQ $DisplayP3
 ./build/tone.exe $InputPQ aces
+./build/tone.exe $InputPQ icc "$env:windir/System32/spool/drivers/color/sRGB Color Space Profile.icm" $DisplayP3
 ./build/uhd.exe
 $hashes=@{}
-foreach($mode in 'sync','async'){
+foreach($mode in 'sync','async','double','triple'){
     $options=@($InputPQ,$FpsNum,$FpsDen,3)
-    if($mode -eq 'async'){$options+='async'}
+    if($mode -ne 'sync'){$options+=$mode}
     ./build/stream.exe @options
     foreach($name in 'sourceLinear','rec709'){
         $hash=(Get-FileHash "build/$name.hevc").Hash

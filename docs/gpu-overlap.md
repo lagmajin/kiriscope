@@ -1,6 +1,6 @@
 # ORBの一括送信、4K FFT、非同期動画出力とカラー管理
 
-Windows、RTX 4070 Ti、CUDA 13.2、OpenCV CUDA 4.13。[入力・環境とベースライン](pipeline.md)と同じ素材を使用。DとDLLとシェーダーは一緒に更新する。
+このページは初期実装の記録。[候補選別の並列化、列FFT、複数枚の保持とICCの精度改善](gpu-ranking.md)も参照。Windows、RTX 4070 Ti、CUDA 13.2、OpenCV CUDA 4.13。[入力・環境とベースライン](pipeline.md)と同じ素材を使用。DとDLLとシェーダーは一緒に更新する。
 
 ## ORB
 

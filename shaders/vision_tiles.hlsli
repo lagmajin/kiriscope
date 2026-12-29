@@ -80,7 +80,7 @@ uint rotatedSample(uint pos,uint t,float a,float b){
 
 void residentFeatures(uint2 loc,uint groupX,uint lane){
     uint n=w*h,i=loc.y*w+loc.x,slot=level&1;
-    uint cap=((level>>1)&4095)+1,octave=(level>>21)&31,levels=1+(level>>26);
+    uint cap=((level>>1)&4095)+1,octave=(level>>21)&31,levels=1+((level>>26)&31);
     uint bank=POINTS+slot*4096*12;
     if(sobel<32){
         if(loc.x>=w||loc.y>=h)return;
@@ -137,6 +137,30 @@ void residentFeatures(uint2 loc,uint groupX,uint lane){
         [loop]for(uint b=0;b<256;b++){
             uint addr=HIST+b*256+lane,v=dst[addr];
             dst[addr]=start;start+=v;
+        }
+    }else if(sobel==34 && !(level&0x80000000u)){
+        // One group per stripe. Use the rank of equal scores in raster order.
+        uint stripe=(n+255)/256;
+        histogram[lane]=dst[HIST+groupX*256+lane];
+        GroupMemoryBarrierWithGroupSync();
+        for(uint offset=0;offset<stripe;offset+=256){
+            uint j=groupX*stripe+offset+lane;
+            uint s=0;
+            if(offset+lane<stripe && j<n)s=dst[PLANES+2*n+j];
+            fftTile[lane].x=float(s);
+            GroupMemoryBarrierWithGroupSync();
+            uint first=histogram[s];
+            if(s && first<dst[4]){
+                uint rank=first;
+                [loop]for(uint r=0;r<lane;r++)rank+=uint(fftTile[r].x==float(s));
+                if(rank<dst[4]){
+                    uint base=bank+12*(dst[3]+rank);
+                    dst[base]=j;dst[base+3]=(octave<<8)|s;
+                }
+            }
+            GroupMemoryBarrierWithGroupSync();
+            if(s)InterlockedAdd(histogram[s],1);
+            GroupMemoryBarrierWithGroupSync();
         }
     }else if(sobel==34){
         uint stripe=(n+255)/256;

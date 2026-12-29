@@ -41,18 +41,33 @@ void main(string[] args){
     b.setCube();
     enforce(b.download().pixels==frame.pixels);
     b.setDisplay(DisplaySettings(DisplayMode.sRGB));
-    frame=b.download();
-    samples.length=0;
-    for(int i=0;i<f.width*f.height;i+=97)samples~=frame.pixels[i*4..i*4+3];
-    cube=ColorCube.identity(65);
-    profiles.icc(cube.rgb,args[1],args[3]);
-    profiles.icc(samples,args[1],args[3]);
-    b.setCube(cube);
-    result=b.download();peak=0;total=0;
-    foreach(i,v;samples){
-        double e=abs(result.pixels[(i/3)*97*4+i%3]-v);
-        enforce(isFinite(e));peak=max(peak,e);total+=e;
+    auto report=File("build/icc.csv","w");
+    report.writeln("frame,edge,us,max_rgb,mae_rgb");
+    foreach(i;0..144){
+        if(i)enforce(b.next(f));
+        if(i!=0 && i!=72 && i!=143)continue;
+        b.setCube();
+        frame=b.download();
+        samples.length=0;
+        for(int j=0;j<f.width*f.height;j+=97)samples~=frame.pixels[j*4..j*4+3];
+        profiles.icc(samples,args[1],args[3]);
+        foreach(size;[65,129]){
+            cube=ColorCube.identity(size);
+            profiles.icc(cube.rgb,args[1],args[3]);
+            b.setCube(cube);
+            foreach(ref t;times){
+                auto timer=StopWatch(AutoStart.yes);
+                b.refresh();t=timer.peek.total!"nsecs"/1000.;
+            }
+            sort(times[]);
+            result=b.download();peak=0;total=0;
+            foreach(j,v;samples){
+                double e=abs(result.pixels[(j/3)*97*4+j%3]-v);
+                enforce(isFinite(e));peak=max(peak,e);total+=e;
+            }
+            report.writefln("%s,%s,%.2f,%.9g,%.9g",i,size,times[4],peak,total/samples.length);
+            report.flush();
+            enforce(peak<0.01 && total/samples.length<0.001);
+        }
     }
-    writeln("ICC GPU max ",peak," MAE ",total/samples.length);
-    enforce(peak<0.01 && total/samples.length<0.001);
 }

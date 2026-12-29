@@ -123,7 +123,7 @@ final class NvBridge {
     private alias Finish=extern(C) int function(void*,char*);
     private alias QueueFrame=extern(C) int function(void*,void*,char*);
     private alias CollectFrame=extern(C) int function(void*,const(ubyte)**,char*);
-    private bool pending;
+    private int pending,capacity;
     private void* encoder;
     private Submit submit;
     private Finish finish;
@@ -142,13 +142,20 @@ final class NvBridge {
         if(current.texture)refresh();
     }
     /// Start after the first successful next(). Requires DirectX 12.
-    void beginEncode(int fpsNum,int fpsDen,int qp=18){
+    void beginEncode(int fpsNum,int fpsDen,int qp=18,int buffers=1){
+        enforce(buffers>=1 && buffers<=3);
         enforce(state && current.texture && !encoder);
         submit=plugin.symbol!Submit("kiri_hevc_frame");
         finish=plugin.symbol!Finish("kiri_hevc_close");
         char[512] error;
         encoder=plugin.symbol!Start("kiri_hevc_open")(state,fpsNum,fpsDen,qp,error.ptr);
         enforce(encoder !is null,error.ptr.fromStringz.idup);
+        capacity=buffers;
+        if(buffers>1){
+            scope(failure)finishEncode();
+            alias Configure=extern(C) int function(void*,int,char*);
+            enforce(!plugin.symbol!Configure("kiri_hevc_buffers")(encoder,buffers,error.ptr),error.ptr.fromStringz.idup);
+        }
     }
     /// Return one owned HEVC Annex B packet for the current texture.
     ubyte[] encodeFrame(){
@@ -161,19 +168,19 @@ final class NvBridge {
     }
     /// Pack the current texture, then encode in parallel with next().
     void queueEncode(){
-        enforce(encoder && current.texture && !pending);
+        enforce(encoder && current.texture && pending<capacity);
         char[512] error;
         enforce(!plugin.symbol!QueueFrame("kiri_hevc_queue")(encoder,state,error.ptr),error.ptr.fromStringz.idup);
-        pending=true;
+        pending++;
     }
-    /// Retrieve the previous packet before queueing another frame.
+    /// Retrieve the oldest packet. Drain all pending packets before finishEncode().
     ubyte[] collectEncode(){
         enforce(encoder && pending);
         const(ubyte)* data;
         char[512] error;
         int n=plugin.symbol!CollectFrame("kiri_hevc_collect")(encoder,&data,error.ptr);
-        pending=false;
         enforce(n>0,error.ptr.fromStringz.idup);
+        pending--;
         return data[0..n].dup;
     }
     void finishEncode(){
@@ -215,7 +222,7 @@ final class NvBridge {
     void close(){
         scope(exit){if(state !is null)release(state);state=null;plugin.close();}
         // On early close, drain outstanding work and discard the unread packet.
-        pending=false;
+        pending=0;
         finishEncode();
     }
 }

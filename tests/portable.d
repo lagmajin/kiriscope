@@ -34,6 +34,13 @@ void main(){
                 enforce(abs(t.pixels[i]-a.pixels[i])<1e-4,"IDCT");
             }
         }
+        // Non-square, incomplete transpose tile and a mixed-radix column.
+        auto grid=new float[2*257*1080];
+        foreach(i,ref v;grid)v=(i%53)/53.0f;
+        auto originalGrid=grid.dup;
+        g.fft32InPlace(grid,257,1080);
+        g.fft32InPlace(grid,257,1080,true);
+        foreach(i,v;grid)enforce(abs(v-originalGrid[i])<1e-4);
         auto src=Mat8(321,211);
         uint seed=1;
         foreach(ref p;src.pixels){seed=1664525*seed+1013904223;p=cast(ubyte)(seed>>24);}
@@ -51,6 +58,12 @@ void main(){
         g.pairOrb();
         auto pairs=g.readMatches();
         enforce(pairs.length>100 && pairs==matchOrb(p,g.readPoints(1),true,64));
+        foreach(size;[17,500,4096]){
+            g.parallelSelection=false;
+            auto serial=g.detectOrb(src,size);
+            g.parallelSelection=true;
+            enforce(g.detectOrb(src,size)==serial,"parallel ranks changed");
+        }
         auto empty=Mat8(321,211);
         g.stageOrb(1,empty);g.pairOrb();
         enforce(!g.readMatches.length);

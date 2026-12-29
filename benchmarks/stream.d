@@ -2,7 +2,7 @@ import kiriscope.decode;
 import std.stdio, std.datetime.stopwatch, std.algorithm, std.exception, std.conv;
 
 void main(string[] args){
-    enforce(args.length==5 || (args.length==6 && args[5]=="async"),"stream input.mp4 fpsNum fpsDen trials [async]");
+    enforce(args.length==5 || (args.length==6 && ["async","double","triple"].canFind(args[5])),"stream input.mp4 fpsNum fpsDen trials [async|double|triple]");
     writeln("trial,mode,frames,bytes,seconds,fps,p95_ms");
     foreach(i;1..args[4].to!int+1)foreach(mode;[DisplayMode.sourceLinear,DisplayMode.rec709]){
         auto file=File("build/"~mode.to!string~".hevc","wb");
@@ -13,18 +13,20 @@ void main(string[] args){
         double[] times;
         long bytes;
         auto clock=StopWatch(AutoStart.yes);
-        bool queued;
+        int queued;
+        int buffers=args.length==5?1:args[5]=="triple"?3:args[5]=="double"?2:1;
         while(true){
             auto start=clock.peek;
             bool advanced=bridge.next(f);
-            if(queued){
+            while(queued && (!advanced || queued==buffers)){
+                queued--;
                 auto prev=bridge.collectEncode();
                 file.rawWrite(prev);bytes+=prev.length;
             }
             if(!advanced)break;
-            if(!times.length)bridge.beginEncode(args[2].to!int,args[3].to!int);
+            if(!times.length)bridge.beginEncode(args[2].to!int,args[3].to!int,18,buffers);
             if(args.length==6){
-                bridge.queueEncode();queued=true;
+                bridge.queueEncode();queued++;
             }else{
                 auto packet=bridge.encodeFrame();
                 file.rawWrite(packet);bytes+=packet.length;

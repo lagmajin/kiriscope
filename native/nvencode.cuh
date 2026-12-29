@@ -1,6 +1,8 @@
 // Main10 Annex B low-delay encoder, with one CUDA P010 surface.
 #include <vector>
 #include <future>
+#include <mutex>
+#include <condition_variable>
 namespace {
 __device__ float encodeHdr(float x,int transfer){
     x=unit(x);
@@ -31,11 +33,20 @@ struct Hevc {
     HMODULE lib=nullptr;
     NV_ENCODE_API_FUNCTION_LIST api{};
     void* session=nullptr;
-    NV_ENC_REGISTERED_PTR registered=nullptr;
+    struct Slot {
+        NV_ENC_REGISTERED_PTR registered=nullptr;
+        unsigned short* pixels=nullptr;
+        size_t pitch=0;
+        std::vector<unsigned char> bytes;
+    } slots[3];
     NV_ENC_OUTPUT_PTR stream=nullptr;
     NV_ENC_INPUT_PTR mapped=nullptr;
-    unsigned short* pixels=nullptr;
-    size_t pitch=0;
+    std::mutex mutex;
+    std::condition_variable ready;
+    std::exception_ptr failure;
+    bool stopping=false;
+    uint64_t sent=0,done=0,taken=0;
+    int capacity=1;
     int width=0,height=0,transfer=0;
     uint64_t count=0;
     bool finished=false;
@@ -43,12 +54,12 @@ struct Hevc {
     CUcontext device=nullptr;
     std::future<void> pending;
     ~Hevc(){
-        if(pending.valid())pending.wait();
+        stop();
         if(mapped)api.nvEncUnmapInputResource(session,mapped);
         if(stream)api.nvEncDestroyBitstreamBuffer(session,stream);
-        if(registered)api.nvEncUnregisterResource(session,registered);
+        for(auto& slot:slots)if(slot.registered)api.nvEncUnregisterResource(session,slot.registered);
         if(session)api.nvEncDestroyEncoder(session);
-        if(pixels)cudaFree(pixels);
+        for(auto& slot:slots)if(slot.pixels)cudaFree(slot.pixels);
         if(lib)FreeLibrary(lib);
     }
     void ok(NVENCSTATUS status,const char* what){
@@ -107,48 +118,85 @@ struct Hevc {
         vui.transferCharacteristics=NV_ENC_VUI_TRANSFER_CHARACTERISTIC(transfer);
         vui.colourMatrix=transfer==1?NV_ENC_VUI_MATRIX_COEFFS_BT709:NV_ENC_VUI_MATRIX_COEFFS_BT2020_NCL;
         ok(api.nvEncInitializeEncoder(session,&config),"Initialize Main10");
-        check(cudaMallocPitch(&pixels,&pitch,width*2,height*3/2));
-        NV_ENC_REGISTER_RESOURCE reg{};reg.version=NV_ENC_REGISTER_RESOURCE_VER;
-        reg.resourceType=NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR;
-        reg.width=width;reg.height=height;reg.pitch=unsigned(pitch);reg.resourceToRegister=pixels;
-        reg.bufferFormat=NV_ENC_BUFFER_FORMAT_YUV420_10BIT;reg.bufferUsage=NV_ENC_INPUT_IMAGE;
-        ok(api.nvEncRegisterResource(session,&reg),"Register CUDA P010");
-        registered=reg.registeredResource;
+        allocate(slots[0]);
         NV_ENC_CREATE_BITSTREAM_BUFFER buf{};buf.version=NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
         ok(api.nvEncCreateBitstreamBuffer(session,&buf),"Create bitstream buffer");stream=buf.bitstreamBuffer;
     }
-    void submit(Bridge* s,bool background=false){
-        require(!pending.valid(),"Collect pending packet first");
-        require(!finished && s->dx12 && profile(s)==transfer && width==s->meta.width && height==s->meta.height,"Changed frame format");
-        pack420<<<dim3((width+31)/32,(height+31)/32),dim3(16,16)>>>(s->shared.surface,pixels,int(pitch/2),width,height,transfer);
-        check(cudaGetLastError());check(cudaStreamSynchronize(0));
-        if(!background){encode();return;}
-        // The worker only owns the packed CUDA buffer, never the decoder's mapping.
-        pending=std::async(std::launch::async,[this]{
+    void allocate(Slot& slot){
+        check(cudaMallocPitch(&slot.pixels,&slot.pitch,width*2,height*3/2));
+        NV_ENC_REGISTER_RESOURCE reg{};reg.version=NV_ENC_REGISTER_RESOURCE_VER;
+        reg.resourceType=NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR;
+        reg.width=width;reg.height=height;reg.pitch=unsigned(slot.pitch);reg.resourceToRegister=slot.pixels;
+        reg.bufferFormat=NV_ENC_BUFFER_FORMAT_YUV420_10BIT;reg.bufferUsage=NV_ENC_INPUT_IMAGE;
+        ok(api.nvEncRegisterResource(session,&reg),"Register CUDA P010");
+        slot.registered=reg.registeredResource;
+    }
+    void configure(int n){
+        require(n>=1 && n<=3 && !sent && !count && capacity==1,"Invalid buffer count");
+        for(int i=1;i<n;i++)allocate(slots[i]);
+        capacity=n;
+    }
+    void stop(){
+        if(!pending.valid())return;
+        {std::lock_guard<std::mutex> guard(mutex);stopping=true;}
+        ready.notify_all();pending.wait();
+    }
+    void worker(){
+        try{
             require(cuCtxPushCurrent(device)==CUDA_SUCCESS,"Cannot attach encoder context");
             struct Pop{~Pop(){CUcontext c;cuCtxPopCurrent(&c);}} pop;
-            encode();
-        });
+            std::unique_lock<std::mutex> lock(mutex);
+            for(;;){
+                ready.wait(lock,[&]{return stopping || done<sent;});
+                if(done==sent)return;
+                auto& slot=slots[done%capacity];
+                lock.unlock();
+                encode(slot);
+                lock.lock();++done;ready.notify_all();
+            }
+        }catch(...){
+            std::lock_guard<std::mutex> guard(mutex);
+            failure=std::current_exception();ready.notify_all();
+        }
     }
-    void encode(){
-        NV_ENC_MAP_INPUT_RESOURCE input{};input.version=NV_ENC_MAP_INPUT_RESOURCE_VER;input.registeredResource=registered;
+    void collect(){
+        std::unique_lock<std::mutex> lock(mutex);
+        require(taken<sent,"No queued frame");
+        ready.wait(lock,[&]{return failure || taken<done;});
+        if(failure)std::rethrow_exception(failure);
+        packet.swap(slots[taken++%capacity].bytes);
+    }
+    void submit(Bridge* s,bool background=false){
+        require(sent-taken<uint64_t(capacity) && (background || sent==taken),"Collect pending packet first");
+        auto& slot=slots[sent%capacity];
+        require(!finished && s->dx12 && profile(s)==transfer && width==s->meta.width && height==s->meta.height,"Changed frame format");
+        pack420<<<dim3((width+31)/32,(height+31)/32),dim3(16,16)>>>(s->shared.surface,slot.pixels,int(slot.pitch/2),width,height,transfer);
+        check(cudaGetLastError());check(cudaStreamSynchronize(0));
+        if(!background){encode(slot);packet.swap(slot.bytes);return;}
+        if(!pending.valid())pending=std::async(std::launch::async,[this]{worker();});
+        std::lock_guard<std::mutex> guard(mutex);
+        if(failure)std::rethrow_exception(failure);
+        ++sent;ready.notify_all();
+    }
+    void encode(Slot& slot){
+        NV_ENC_MAP_INPUT_RESOURCE input{};input.version=NV_ENC_MAP_INPUT_RESOURCE_VER;input.registeredResource=slot.registered;
         ok(api.nvEncMapInputResource(session,&input),"Map NVENC input");mapped=input.mappedResource;
         NV_ENC_PIC_PARAMS pic{};pic.version=NV_ENC_PIC_PARAMS_VER;
         pic.pictureStruct=NV_ENC_PIC_STRUCT_FRAME;pic.inputBuffer=mapped;pic.outputBitstream=stream;
-        pic.inputWidth=width;pic.inputHeight=height;pic.inputPitch=unsigned(pitch);
+        pic.inputWidth=width;pic.inputHeight=height;pic.inputPitch=unsigned(slot.pitch);
         pic.inputTimeStamp=count;pic.frameIdx=unsigned(count);pic.bufferFmt=input.mappedBufferFmt;
         ok(api.nvEncEncodePicture(session,&pic),"Encode frame");
         NV_ENC_LOCK_BITSTREAM lock{};lock.version=NV_ENC_LOCK_BITSTREAM_VER;lock.outputBitstream=stream;
         ok(api.nvEncLockBitstream(session,&lock),"Wait for packet");
         auto data=(unsigned char*)lock.bitstreamBufferPtr;
-        try{packet.assign(data,data+lock.bitstreamSizeInBytes);}
+        try{slot.bytes.assign(data,data+lock.bitstreamSizeInBytes);}
         catch(...){api.nvEncUnlockBitstream(session,stream);throw;}
         ok(api.nvEncUnlockBitstream(session,stream),"Unlock packet");
         ok(api.nvEncUnmapInputResource(session,mapped),"Unmap input");mapped=nullptr;
         count++;
     }
     void finish(){
-        if(pending.valid())pending.get();
+        stop();if(failure)std::rethrow_exception(failure);
         if(finished)return;
         NV_ENC_PIC_PARAMS pic{};pic.version=NV_ENC_PIC_PARAMS_VER;pic.encodePicFlags=NV_ENC_PIC_FLAG_EOS;
         ok(api.nvEncEncodePicture(session,&pic),"Drain encoder");finished=true;
@@ -177,6 +225,10 @@ API int kiri_hevc_queue(Hevc* e,Bridge* s,char* error){
 API int kiri_hevc_collect(Hevc* e,const unsigned char** data,char* error){
     try{
         require(e->pending.valid(),"No queued frame");
-        e->pending.get();*data=e->packet.data();return int(e->packet.size());
+        e->collect();*data=e->packet.data();return int(e->packet.size());
     }catch(const std::exception& ex){snprintf(error,512,"%s",ex.what());return -1;}
+}
+API int kiri_hevc_buffers(Hevc* e,int n,char* error){
+    try{e->configure(n);return 0;}
+    catch(const std::exception& ex){snprintf(error,512,"%s",ex.what());return -1;}
 }

@@ -96,10 +96,18 @@ API double refOrb(Oracle* r,int w,int h,uchar* x,uchar* y,Pair* out,int* count){
 // Optional column-major linear RGB matrix, evaluated after tone mapping.
 static thread_local float linearMap[9];
 API void refMatrix(const float* m){for(int i=0;i<9;i++)linearMap[i]=m[i];}
+API int refCube(Oracle* ref,int n,float* rgb){
+    try{
+        Mat lut(n*n,n,CV_32FC3,rgb);
+        ref->pool[27].upload(lut);
+        return 0;
+    }FAILURE
+}
 API double refColor(Oracle* ref,const void* ptr,int pitch,int w,int h,int transfer,float* rgba){
     try{
+        bool icc=transfer==316;
         bool matrix=transfer==216;
-        bool tone=transfer==116||matrix; // benchmark-only PQ -> Rec.709
+        bool tone=transfer==116||matrix||icc; // benchmark-only PQ -> Rec.709
         if(tone)transfer=16;
         G y(h,w,CV_16UC1,const_cast<void*>(ptr),pitch);
         G uv(h/2,w/2,CV_16UC2,(uchar*)ptr+size_t(h)*pitch,pitch);
@@ -163,6 +171,13 @@ API double refColor(Oracle* ref,const void* ptr,int pitch,int w,int h,int transf
                     p[16+i].setTo(cv::Scalar::all(0),p[10]);
                     continue;
                 }
+                if(icc){
+                    g::pow(p[7],1./2.4,p[8]);p[8].convertTo(p[16+i],CV_32F,1.055,-.055);
+                    g::compare(p[7],cv::Scalar::all(.0031308),p[9],cv::CMP_LE);
+                    p[7].convertTo(p[8],CV_32F,12.92);p[8].copyTo(p[16+i],p[9]);
+                    p[16+i].setTo(cv::Scalar::all(0),p[10]);
+                    continue;
+                }
                 g::pow(p[7],.45,p[8]);p[8].convertTo(p[16+i],CV_32F,1.099,-.099);
                 g::compare(p[7],cv::Scalar::all(.018),p[9],cv::CMP_LT);
                 p[7].convertTo(p[8],CV_32F,4.5);p[8].copyTo(p[16+i],p[9]);
@@ -175,6 +190,25 @@ API double refColor(Oracle* ref,const void* ptr,int pitch,int w,int h,int transf
                 g::addWeighted(p[i],1,p[18],linearMap[i+6],0,p[i]);
             }
             for(int i=0;i<3;i++)p[i].copyTo(p[16+i]);
+        }
+        if(icc){
+            // Flatten B slices into rows. Bilinear RG remaps plus linear B interpolation.
+            int n=p[27].cols;
+            for(int i=0;i<3;i++)p[16+i].convertTo(p[i],CV_32F,n-1);
+            p[2].convertTo(p[3],CV_32S,1.,-.5);
+            p[3].convertTo(p[4],CV_32F);
+            g::min(p[4],double(n-2),p[4]);g::max(p[4],0.,p[4]);
+            g::subtract(p[2],p[4],p[5]);
+            g::addWeighted(p[1],1,p[4],n,0,p[6]);
+            g::addWeighted(p[1],1,p[4],n,n,p[7]);
+            g::remap(p[27],p[8],p[0],p[6],cv::INTER_LINEAR,cv::BORDER_REPLICATE);
+            g::remap(p[27],p[9],p[0],p[7],cv::INTER_LINEAR,cv::BORDER_REPLICATE);
+            g::split(p[8],&p[10]);g::split(p[9],&p[13]);
+            for(int i=0;i<3;i++){
+                g::subtract(p[13+i],p[10+i],p[16+i]);
+                g::multiply(p[16+i],p[5],p[16+i]);
+                g::add(p[16+i],p[10+i],p[16+i]);
+            }
         }
         p[19].create(h,w,CV_32F);p[19].setTo(cv::Scalar::all(1));
         g::merge(&p[16],4,p[20]);

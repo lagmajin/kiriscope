@@ -13,7 +13,7 @@ struct ColorCube {
     int edge;
     float[] rgb;
     static ColorCube identity(int size=33){
-        enforce(size>=2 && size<=65);
+        enforce(size>=2 && size<=129);
         auto cube=ColorCube(size,new float[3*size*size*size]);
         size_t i;
         foreach(z;0..size)foreach(y;0..size)foreach(x;0..size)
@@ -21,7 +21,7 @@ struct ColorCube {
         return cube;
     }
     void validate() const {
-        enforce(edge>=2 && edge<=65 && rgb.length==3*edge*edge*edge);
+        enforce(edge>=2 && edge<=129 && rgb.length==3*edge*edge*edge);
         foreach(x;rgb)enforce(isFinite(x));
     }
 }

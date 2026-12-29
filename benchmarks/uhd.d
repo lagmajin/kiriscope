@@ -21,14 +21,14 @@ void main(){
         src[i*2]=(seed>>8)/16777216.0f;src[i*2+1]=0;
     }
     auto us=median({return refSpectrum(cv,w,h,0,src.ptr,gold.ptr);});
-    writeln("backend,shared,us,max_cv,rmse_cv,max_roundtrip");
+    writeln("backend,transpose,us,max_cv,rmse_cv,max_roundtrip");
     writefln("opencv_cuda,,%.1f,0,0,",us);
     foreach(b;[Backend.vulkan,Backend.directX12]){
         auto g=new PortableVision(b,b==Backend.vulkan?"build/kiri_vk.dll":"build/kiri_dx12.dll");
         scope(exit)g.close();
         auto z=src.dup;
         foreach(sharedMode;[false,true]){
-            g.sharedMemory=sharedMode;
+            g.transposeColumns=sharedMode;
             us=median({
                 z[]=src[];
                 auto timer=StopWatch(AutoStart.yes);

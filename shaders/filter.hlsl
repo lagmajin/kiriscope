@@ -26,6 +26,28 @@ ConstantBuffer<Params> config : register(b0);
 #include "vision_tiles.hlsli"
 [numthreads(16,16,1)]
 void main(uint3 p : SV_DispatchThreadID, uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
+    if (sobel==41) {
+        uint2 a=p.xy%16;
+        if(p.x<w && p.y<h){
+            float2 v=0;
+            if(!level)v=readZ(p.y*w+p.x);
+            else{
+                // Last radix of the transposed axis; fold the return transpose into its store.
+                uint r=(level>>2)&65535,span=level>>18;
+                bool inv=(level&2)!=0;
+                [loop]for(uint j=0;j<r;j++){
+                    float phase=(inv?6.28318530718:-6.28318530718)*float((j*p.x)%w)/w;
+                    v+=rotatePhase(readZ(p.y*w+p.x%span+j*span),phase);
+                }
+                if(inv)v/=r;
+            }
+            fftTile[a.y*17+a.x]=v;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        uint2 q=group.yx*16+a;
+        if(q.x<h && q.y<w)writeZ(q.y*h+q.x,fftTile[a.x*17+a.y]);
+        return;
+    }
     if (sobel==38) { tiledSpectrum(group.x,lane); return; }
     if (sobel>=29) { residentFeatures(p.xy,group.x,lane); return; }
     if (sobel>=22) { visionPixel(p.xy); return; }

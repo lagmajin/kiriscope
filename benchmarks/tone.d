@@ -1,6 +1,7 @@
 import kiriscope;
 import std.stdio,std.exception,std.algorithm,std.math,std.datetime.stopwatch;
 extern(C) void* refBegin();
+extern(C) int refCube(void*,int,float*);
 extern(C) void refMatrix(const(float)*);
 extern(C) void refEnd(void*);
 extern(C) double refColor(void*,const(void)*,int,int,int,int,float*);
@@ -22,6 +23,16 @@ void main(string[] args){
         profiles.ocio(basis,"ocio://default","Linear Rec.709 (sRGB)","ACEScg");
         refMatrix(basis.ptr);
     }
+    bool icc=args.length==5 && args[2]=="icc";
+    if(icc){
+        auto profiles=new ColorProfiles("build/kiri_profiles.dll");
+        scope(exit)profiles.close();
+        auto cube=ColorCube.identity(129);
+        profiles.icc(cube.rgb,args[3],args[4]);
+        b.setDisplay(DisplaySettings(DisplayMode.sRGB));
+        b.setCube(cube);
+        enforce(refCube(cv,cube.edge,cube.rgb.ptr)==0);
+    }
     NvFrame f;
     writeln("frame,kiri_us,opencv_cuda_us,mae_rgb,max_rgb");
     foreach(i;0..144){
@@ -32,13 +43,13 @@ void main(string[] args){
             auto timer=StopWatch(AutoStart.yes);
             b.refresh();
             a[j]=timer.peek.total!"nsecs"/1000.;
-            c[j]=refColor(cv,f.luma,f.pitch,f.width,f.height,matrix?216:116,null);
+            c[j]=refColor(cv,f.luma,f.pitch,f.width,f.height,icc?316:matrix?216:116,null);
             enforce(c[j]>=0);
         }
         sort(a[1..$]);sort(c[1..$]);
         auto img=b.download();
         auto other=Mat32f(f.width,f.height,4);
-        enforce(refColor(cv,f.luma,f.pitch,f.width,f.height,matrix?216:116,other.pixels.ptr)>=0);
+        enforce(refColor(cv,f.luma,f.pitch,f.width,f.height,icc?316:matrix?216:116,other.pixels.ptr)>=0);
         double err=0,total=0;
         foreach(k,v;img.pixels){
             if(k%4==3)continue;
@@ -47,6 +58,6 @@ void main(string[] args){
             total+=diff;err=max(err,diff);
         }
         writefln("%d,%.2f,%.2f,%.9g,%.9g",i,a[4],c[4],total/(3*f.width*f.height),err);
-        enforce(err<.002);
+        enforce(err<(icc?.01:.002));
     }
 }

@@ -66,15 +66,16 @@ void main(string[] args){
             foreach(i;0..8){
                 enforce(encoder.next(f));
                 if(!i){
-                    encoder.beginEncode(60,1);
+                    encoder.beginEncode(60,1,18,transfer==18?3:1);
                     enforce(collectException(encoder.setDisplay(DisplaySettings.init)) !is null);
                 }
                 if(mode==DisplayMode.rec709){
-                    if(i)output.rawWrite(encoder.collectEncode());
+                    int capacity=transfer==18?3:1;
+                    if(i>=capacity)output.rawWrite(encoder.collectEncode());
                     encoder.queueEncode();
-                    enforce(collectException(encoder.queueEncode()) !is null);
+                    if(i+1>=capacity)enforce(collectException(encoder.queueEncode()) !is null);
                     enforce(collectException(encoder.finishEncode()) !is null);
-                    if(i==7)output.rawWrite(encoder.collectEncode());
+                    if(i==7)foreach(j;0..capacity)output.rawWrite(encoder.collectEncode());
                 }else output.rawWrite(encoder.encodeFrame());
             }
             encoder.finishEncode();

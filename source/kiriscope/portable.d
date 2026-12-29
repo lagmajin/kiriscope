@@ -18,6 +18,8 @@ final class PortableVision {
     private bool closed;
     bool sharedMemory=true;
     bool batchOrb=true;
+    bool parallelSelection=true;
+    bool transposeColumns=true;
     this(Backend backend,string path){
         enforce(backend==Backend.vulkan || backend==Backend.directX12);
         device=backend;library=path;
@@ -35,6 +37,7 @@ final class PortableVision {
         if(cosine)steps~=Step(23,w,h,inverse);
         foreach(axis;0..2){
             int n=axis?h:w;
+            bool flip=axis==1 && transposeColumns && sharedMemory && n>1024 && n<=4096 && w>=256;
             int tail=n;
             foreach(f;[2,3,5,7])while(tail%f==0)tail/=f;
             if(sharedMemory && n<=1024 && tail==1){
@@ -45,9 +48,11 @@ final class PortableVision {
             if(sharedMemory && n>1024 && n<=4096 && tail==1){
                 int parts=(n+1023)/1024;
                 while(n%parts)parts++;
-                int flags=axis|(inverse?2:0);
-                steps~=Step(38,w,h,cast(uint)(((parts-1)<<2)|flags));
-                steps~=Step(22,w,h,cast(uint)(((n/parts)<<18)|(parts<<2)|flags));
+                int flags=(flip?0:axis)|(inverse?2:0);
+                if(flip)steps~=Step(41,w,h,0);
+                int tw=flip?h:w,th=flip?w:h;
+                steps~=Step(38,tw,th,cast(uint)(((parts-1)<<2)|flags));
+                steps~=Step(flip?41:22,tw,th,cast(uint)(((n/parts)<<18)|(parts<<2)|flags));
                 continue;
             }
             for(int span=1;span<n;){
@@ -105,6 +110,7 @@ final class PortableVision {
             if(l && (w<33 || h<33))break;
             uint param=slot|((limit-1)<<1)|(threshold<<13)|(l<<21)|((levels-1)<<26);
             if(w<33 || h<33){orb.orbDispatch(29,w,h,param);break;}
+            if(!parallelSelection)param|=0x80000000u;
             if(batchOrb)orb.orbDispatch(39,w,h,param);
             else foreach(op;29..36)orb.orbDispatch(op,w,h,param);
             factor*=1.2;

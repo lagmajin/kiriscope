@@ -290,7 +290,7 @@ API int kiri_nv_color(Bridge* s,int mode,float white,float peak,float exposure){
 #include "nvencode.cuh"
 
 API int kiri_nv_cube(Bridge* s,const float* host,int edge){
-    if(!s||edge<0||edge==1||edge>65||(edge && !host))return -1;
+    if(!s||edge<0||edge==1||edge>129||(edge && !host))return -1;
     float3* next=nullptr;
     if(edge){
         size_t bytes=sizeof(float3)*edge*edge*edge;
