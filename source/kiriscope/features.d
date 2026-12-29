@@ -68,7 +68,7 @@ private int arc(const(ubyte)* ptr,size_t pitch,int threshold){
     return score>threshold?score:0;
 }
 
-private struct Offset {int x,y;}
+package struct Offset {int x,y;}
 private Offset[512] samplePattern(){
     uint seed=173;
     Offset[512] points;
@@ -82,7 +82,7 @@ private Offset[512] samplePattern(){
     }
     return points;
 }
-private static immutable pattern=samplePattern();
+package static immutable pattern=samplePattern();
 
 private void describe(const Mat8 src,const Mat8 smooth,ref OrbPoint p){
     int x=cast(int)p.x,y=cast(int)p.y;
@@ -97,8 +97,9 @@ private void describe(const Mat8 src,const Mat8 smooth,ref OrbPoint p){
     p.angle=atan2(double(my),double(mx));
     double a=cos(p.angle),b=sin(p.angle);
     int sample(Offset q){
-        int u=cast(int)round(a*q.x-b*q.y);
-        int v=cast(int)round(b*q.x+a*q.y);
+        double fx=a*q.x-b*q.y,fy=b*q.x+a*q.y;
+        int u=cast(int)(fx+(fx>=0?0.5:-0.5));
+        int v=cast(int)(fy+(fy>=0?0.5:-0.5));
         return smooth.row(y+v)[x+u];
     }
     foreach(i;0..256)if(sample(pattern[2*i])<sample(pattern[2*i+1]))
@@ -125,7 +126,8 @@ OrbPoint[] detectOrb(Mat8 src,int limit=500,int levels=4,int threshold=20){
             foreach(x;16..w-16)
                 scores[size_t(y)*w+x]=cast(ubyte)arc(row.ptr+x,image.stride,threshold);
         }
-        OrbPoint[] candidates;
+        size_t[256] histogram;
+        size_t[] peaks;
         foreach(y;16..h-16)foreach(x;16..w-16){
             auto index=size_t(y)*w+x;
             int s=scores[index];
@@ -135,13 +137,23 @@ OrbPoint[] detectOrb(Mat8 src,int limit=500,int levels=4,int threshold=20){
                 auto k=size_t(j)*w+i;
                 if(scores[k]>s || (scores[k]==s && k<index))peak=false;
             }
-            if(peak)candidates~=OrbPoint(x,y,0,level,s);
+            if(peak){peaks~=index;histogram[s]++;}
         }
-        sort!"a.score>b.score"(candidates);
+
         // Geometric allocation favors native-resolution corners.
         double sum=1,weight=1;
         foreach(i;level+1..levels){weight/=1.5;sum+=weight;}
         auto quota=cast(size_t)round((limit-result.length)/sum);
+        auto candidates=new OrbPoint[min(quota,peaks.length)];
+        size_t bucket;
+        foreach_reverse(ref count;histogram){
+            auto total=count;count=bucket;bucket+=total;
+        }
+        foreach(index;peaks){
+            auto score=scores[index];
+            auto i=histogram[score]++;
+            if(i<candidates.length)candidates[i]=OrbPoint(index%w,index/w,0,level,score);
+        }
         Mat8 smooth;
         cpu.gaussianInto(image,smooth,3,2);
         foreach(ref p;candidates[0..min(quota,$)]){
@@ -158,6 +170,21 @@ OrbPoint[] detectOrb(Mat8 src,int limit=500,int levels=4,int threshold=20){
 /// Brute-force Hamming, optional mutual nearest neighbor check.
 BinaryMatch[] matchOrb(const(OrbPoint)[] a,const(OrbPoint)[] b,bool mutual=true,int maxDistance=256){
     enforce(maxDistance>=0 && maxDistance<=256);
+    version(LDC)version(X86_64){
+        import core.cpuid : hasPopcnt;
+        if(hasPopcnt)return hardware(a,b,mutual,maxDistance);
+    }
+    return matchCore!false(a,b,mutual,maxDistance);
+}
+version(LDC)version(X86_64){
+    import ldc.attributes : target;
+    @target("popcnt")
+    private BinaryMatch[] hardware(const(OrbPoint)[] a,const(OrbPoint)[] b,bool mutual,int maxDistance){
+        return matchCore!true(a,b,mutual,maxDistance);
+    }
+}
+private BinaryMatch[] matchCore(bool specialized)(const(OrbPoint)[] a,const(OrbPoint)[] b,bool mutual,int maxDistance){
+    pragma(inline,true);
     BinaryMatch[] matches;
     if(!a.length || !b.length)return matches;
     auto back=new size_t[b.length];

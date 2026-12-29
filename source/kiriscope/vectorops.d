@@ -15,6 +15,51 @@ version(Vector64){
     pragma(LDC_intrinsic,"llvm.umax.v32i8") private ubyte32 vmax(ubyte32,ubyte32);
     pragma(LDC_intrinsic,"llvm.umin.v32i8") private ubyte32 vmin(ubyte32,ubyte32);
 
+    import core.simd : int8,ushort16,ubyte16;
+    import ldc.llvmasm : __ir;
+    pragma(LDC_intrinsic,"llvm.smax.v8i32") private int8 max8(int8,int8);
+    pragma(LDC_intrinsic,"llvm.smin.v8i32") private int8 min8(int8,int8);
+
+    @target("avx2")
+    private int crossRow(const(ubyte)* a,const(ubyte)* b,const(ubyte)* d,ubyte* dst,
+                         int c,int n,int up,int left,int mid,int right,int down){
+        int8 u=up,l=left,m=mid,r=right,t=down,lo=0,hi=255;
+        int i=c;
+        for(;i<=n-c-8;i+=8){
+            int8 sum=0;
+            static foreach(pair;["a+i","b+i-c","b+i","b+i+c","d+i"]){{
+                auto p=mixin(pair);
+                auto v=__ir!(`%b = load <8 x i8>, ptr %0, align 1
+                    %x = zext <8 x i8> %b to <8 x i32>
+                    ret <8 x i32> %x`,int8)(p);
+                static if(pair=="a+i")sum+=v*u;
+                else static if(pair=="b+i-c")sum+=v*l;
+                else static if(pair=="b+i")sum+=v*m;
+                else static if(pair=="b+i+c")sum+=v*r;
+                else sum+=v*t;
+            }}
+            __ir!(`%p = trunc <8 x i32> %0 to <8 x i8>
+                store <8 x i8> %p, ptr %1, align 1
+                ret void`,void)(min8(hi,max8(lo,sum)),dst+i);
+        }
+        return i;
+    }
+
+    @target("avx2")
+    private void halfRow(const(ubyte)* a,const(ubyte)* b,ubyte* dst,int w){
+        ushort16 mask=255,bias=2;
+        int x;
+        for(;x<=w-16;x+=16){
+            auto p=loadUnaligned!ushort16(cast(const(ushort)*)(a+2*x));
+            auto q=loadUnaligned!ushort16(cast(const(ushort)*)(b+2*x));
+            auto v=((p&mask)+(q&mask)+(p>>>8)+(q>>>8)+bias)>>>2;
+            auto bytes=__ir!(`%b = trunc <16 x i16> %0 to <16 x i8>
+                ret <16 x i8> %b`,ubyte16)(v);
+            storeUnaligned!ubyte16(bytes,dst+x);
+        }
+        for(;x<w;x++)dst[x]=cast(ubyte)((a[2*x]+a[2*x+1]+b[2*x]+b[2*x+1]+2)>>2);
+    }
+
     @target("avx2")
     private int blend(double* a,double* b,double t,int n){
         double4 u=1-t,v=t;
@@ -75,6 +120,10 @@ final class VectorFilters {
         }
         int c=src.channels;
         dst.create(w,h,c);
+        version(Vector64)if(simd && c==1 && src.width==2L*w && src.height==2L*h){
+            foreach(y;0..h)halfRow(src.row(2*y).ptr,src.row(2*y+1).ptr,dst.row(y).ptr,w);
+            return;
+        }
         int n=w*c;
         if(a.length<n)a.length=n;
         if(b.length<n)b.length=n;
@@ -121,7 +170,9 @@ final class VectorFilters {
             auto b=src.row(y);
             auto d=src.row(borderIndex(y+1,src.height,Border.reflect101));
             auto row=dst.row(y);
-            foreach(i;c..n-c){
+            int start=c;
+            version(Vector64)if(simd)start=crossRow(a.ptr,b.ptr,d.ptr,row.ptr,c,n,up,left,middle,right,down);
+            foreach(i;start..n-c){
                 int v=up*a[i]+left*b[i-c]+middle*b[i]+right*b[i+c]+down*d[i];
                 row[i]=cast(ubyte)(v<0?0:v>255?255:v);
             }
@@ -295,5 +346,17 @@ unittest {
             f.filterInto(src,dst,k,3);
             assert(dst.pixels==filter2D!ubyte(src,k,3).pixels);
         }
+    }
+}
+
+unittest {
+    import kiriscope.geometry : resize;
+    auto f=new VectorFilters();
+    Mat8 dst;
+    foreach(w;[1,16,31,32,321]){
+        auto src=Mat8(2*w+3,26).roi(1,2,2*w,22);
+        foreach(y;0..22)foreach(i,ref p;src.row(y))p=cast(ubyte)(i*39+y*97);
+        f.resizeInto(src,dst,w,11);
+        assert(dst.pixels==src.resize(w,11).pixels);
     }
 }

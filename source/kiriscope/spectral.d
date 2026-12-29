@@ -17,10 +17,21 @@ final class FourierPlan {
     private size_t n,m;
     private SpectrumValue[] roots,chirp,kernel,temp;
     private size_t[] reverse;
+    private FourierPlan inner;
+    private size_t factor;
     this(size_t length){
         enforce(length && length<=int.max && length<=size_t.max/64);
         n=m=length;
         if(n&(n-1)){
+            // Split off short odd factors first to leave radix-2 tails intact.
+            foreach(r;[5,3,7,2])if(n%r==0){
+                factor=r;
+                inner=new FourierPlan(n/r);
+                roots=new SpectrumValue[n];
+                foreach(i,ref v;roots)v=phase(-2*PI*i/n);
+                temp=new SpectrumValue[n];
+                return;
+            }
             m=1;
             while(m<2*n-1)m*=2;
         }
@@ -56,10 +67,31 @@ final class FourierPlan {
             }
         }
     }
+    private void mixed(SpectrumValue[] z){
+        size_t span=n/factor;
+        foreach(j;0..factor){
+            auto block=temp[j*span..(j+1)*span];
+            foreach(i,ref v;block)v=z[i*factor+j];
+            inner.run(block);
+        }
+        foreach(k;0..span)foreach(l;0..factor){
+            size_t index=l*span+k,angle=index;
+            auto sum=temp[k];
+            foreach(j;1..factor){
+                auto v=temp[j*span+k],w=roots[angle];
+                sum.re+=v.re*w.re-v.im*w.im;
+                sum.im+=v.re*w.im+v.im*w.re;
+                angle+=index;
+                if(angle>=n)angle-=n;
+            }
+            z[index]=sum;
+        }
+    }
     void run(SpectrumValue[] z,bool inverse=false){
         enforce(z.length==n);
         if(inverse)foreach(ref x;z)x=conj(x);
-        if(n==m)radix(z);
+        if(inner !is null)mixed(z);
+        else if(n==m)radix(z);
         else{
             foreach(i,x;z)temp[i]=x*chirp[i];
             temp[n..$]=SpectrumValue(0,0);
@@ -146,7 +178,7 @@ unittest {
         assert(abs(z[i].re-i)<1e-10 && abs(z[i].im-1)<1e-10);
     }
     assertThrown(fftInPlace(z[0..0]));
-    foreach(n;[1,3,5,6,17,29]){
+    foreach(n;[1,3,5,6,7,14,15,17,22,29,35,45,64,77,90]){
         auto v=Mat64f(n,1);
         auto values=new SpectrumValue[n];
         foreach(i,ref p;v.pixels){p=double(i)+1;values[i]=SpectrumValue(p,0);}

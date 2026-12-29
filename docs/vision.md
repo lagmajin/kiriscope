@@ -6,12 +6,14 @@
 
 - VectorFilters は Mat8 の1〜4チャンネル、行間隔のある部分画像と入出力の重複に対応する。1ストリームに1インスタンスを用意する。LDC x86-64 でAVX2を検出し、未対応時はスカラー経路に戻る。コンストラクタに false を渡すと明示SIMDを無効化できる。
 - resizeInto は半画素基準の線形補間で縦方向をベクトル化する。filterInto は中央原点の奇数サイズの相関、convolveInto は係数を反転した畳み込み。どちらも reflect101。morphInto は正方形の膨張（true）と収縮（false）を横と縦に分け、端の値を複製する。
-- fftInPlace と fft2InPlace は倍精度複素配列を上書きする。2次元は行優先。逆変換は最終引数 true で要素数による正規化を含む。dct2 は単色 Mat64f の直交正規化DCT-IIで、true で逆変換する。各軸に任意の正の長さを指定できる。2の累乗は基数2、ほかはBluestein法を用いる。FourierPlan で同じ長さの係数と作業配列を再利用できる。
+- fftInPlace と fft2InPlace は倍精度複素配列を上書きする。2次元は行優先。逆変換は最終引数 true で要素数による正規化を含む。dct2 は単色 Mat64f の直交正規化DCT-IIで、true で逆変換する。各軸に任意の正の長さを指定できる。2の累乗は基数2、ほかは2・3・5・7を使う混合基数とBluestein法を組み合わせる。FourierPlan で同じ長さの係数と作業配列を再利用できる。
 - detectOrb は単色 Mat8 に対して1.2倍刻みの縮小ピラミッド、FAST-9、非極大抑制、輝度重心による向き推定、回転BRIEFを適用する。座標は原画像基準、角度はラジアン。記述子は独自の256ビットのためOpenCVの記述子とは混ぜない。matchOrb は全組のハミング距離を計算し、相互最近傍と最大距離を指定できる。
 - AutoBlur は単色 Mat8 の7×7ガウシアン（σ=1、端複製）に対し、CPUと指定した信頼できるGPUライブラリを初回と寸法変更時に試す。転送を含め各1回の準備後5回の中央値を測る。校正フレームでCPUとの最大差が1以下の最速候補を採用する。後続フレームの誤差保証はない。calibrate で再選択できる。GPU失敗時はCPUに戻る。候補を省略するとCPUのみ。ほかの演算には [AutoFilter・AutoContext](dispatch.md) を使う。
 - GrayVideo.push はデコード済み単色フレームに AutoBlur とCPU上の履歴合成を順に適用する。既定の履歴重みは64/256。初回、寸法変更、cut=true または reset 後は履歴を使わない。同期処理で動画ファイルの入出力は呼び出し側が担当する。AutoBlur と GrayVideo は使用後に close する。
 
-## OpenCV 4.12.0 との比較
+## 旧版 eb75c0c と OpenCV 4.12.0 の比較
+
+最新の評価は [混合基数FFT・CUDA・実写比較](acceleration.md) を参照。
 
 Windows x64、Core i7-13700KF、LDC 1.43.0、CPU各1スレッド設定。固定シードの単色合成画像、準備1回と本計測5回の中央値。[今回](../benchmarks/next.csv) と [前回](https://github.com/lagmajin/kiriscope/blob/d444652/benchmarks/next.csv) は別実行なので変動を含む。時間はms。旧版との比は参考値。Kiriのフィルタでは出力と作業領域を再利用し、OpenCVは出力生成を含む。比較用の変換は時間外。
 

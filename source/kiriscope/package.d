@@ -5,6 +5,8 @@ public import kiriscope.cpu;
 public import kiriscope.vectorops;
 public import kiriscope.spectral;
 public import kiriscope.features;
+public import kiriscope.accelerate;
+public import kiriscope.decode;
 public import kiriscope.imgproc;
 public import kiriscope.geometry;
 public import kiriscope.regions;
