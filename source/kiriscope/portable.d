@@ -17,6 +17,7 @@ final class PortableVision {
     private bool paired;
     private bool closed;
     bool sharedMemory=true;
+    bool batchOrb=true;
     this(Backend backend,string path){
         enforce(backend==Backend.vulkan || backend==Backend.directX12);
         device=backend;library=path;
@@ -40,6 +41,15 @@ final class PortableVision {
                 if(n>1)steps~=Step(38,w,h,cast(uint)(axis|(inverse?2:0)));
                 continue;
             }
+            // DIT: transform interleaved subsequences, then combine globally.
+            if(sharedMemory && n>1024 && n<=4096 && tail==1){
+                int parts=(n+1023)/1024;
+                while(n%parts)parts++;
+                int flags=axis|(inverse?2:0);
+                steps~=Step(38,w,h,cast(uint)(((parts-1)<<2)|flags));
+                steps~=Step(22,w,h,cast(uint)(((n/parts)<<18)|(parts<<2)|flags));
+                continue;
+            }
             for(int span=1;span<n;){
                 int remaining=n/span,r=2;
                 while(r<remaining && remaining%r)r++;
@@ -49,6 +59,11 @@ final class PortableVision {
         }
         if(cosine)steps~=Step(24,w,h,inverse);
         ctx.visionRun(data,data,steps);
+    }
+    /// Interleaved real/imaginary FP32 pairs, row-major.
+    void fft32InPlace(float[] samples,int w,int h,bool inverse=false){
+        enforce(w>0 && h>0 && w<=16384 && h<=16384 && 2L*w*h==samples.length);
+        transform(cast(uint[])samples,w,h,false,inverse);
     }
     void fft2InPlace(SpectrumValue[] samples,int w,int h,bool inverse=false){
         enforce(w>0 && h>0 && long(w)*h==samples.length && samples.length<=(1<<24));
@@ -90,7 +105,8 @@ final class PortableVision {
             if(l && (w<33 || h<33))break;
             uint param=slot|((limit-1)<<1)|(threshold<<13)|(l<<21)|((levels-1)<<26);
             if(w<33 || h<33){orb.orbDispatch(29,w,h,param);break;}
-            foreach(op;29..36)orb.orbDispatch(op,w,h,param);
+            if(batchOrb)orb.orbDispatch(39,w,h,param);
+            else foreach(op;29..36)orb.orbDispatch(op,w,h,param);
             factor*=1.2;
         }
         limits[slot]=limit;
@@ -98,8 +114,11 @@ final class PortableVision {
     void pairOrb(int maxDistance=64){
         enforce(!closed && limits[0] && limits[1] && maxDistance>=0 && maxDistance<=256);
         paired=false;
-        orb.orbDispatch(36,1,1,0);
-        orb.orbDispatch(37,1,1,maxDistance);
+        if(batchOrb)orb.orbDispatch(40,1,1,maxDistance);
+        else{
+            orb.orbDispatch(36,1,1,0);
+            orb.orbDispatch(37,1,1,maxDistance);
+        }
         paired=true;
     }
     BinaryMatch[] readMatches(){

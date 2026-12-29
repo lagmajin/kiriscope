@@ -42,7 +42,7 @@ __device__ float linear(float x,int type){
 }
 #include "color_manage.cuh"
 template<class Sample>
-__global__ void convertFrame(Metadata m,cudaSurfaceObject_t target,DisplayConfig config){
+__global__ void convertFrame(Metadata m,cudaSurfaceObject_t target,DisplayConfig config,const float3* cube,int edge){
     int x=blockIdx.x*blockDim.x+threadIdx.x,y=blockIdx.y*blockDim.y+threadIdx.y;
     if(x>=m.width||y>=m.height)return;
     auto p=(const unsigned char*)m.luma;
@@ -57,11 +57,11 @@ __global__ void convertFrame(Metadata m,cudaSurfaceObject_t target,DisplayConfig
     float kb=m.matrix==9?.0593f:m.matrix==1?.0722f:.114f;
     float r=Y+2*(1-kr)*V,b=Y+2*(1-kb)*U,g=(Y-kr*r-kb*b)/(1-kr-kb);
     float4 v=make_float4(linear(r,m.transfer),linear(g,m.transfer),linear(b,m.transfer),1);
-    surf2Dwrite(displayRGB(v,m,config),target,x*sizeof(float4),y);
+    surf2Dwrite(applyCube(displayRGB(v,m,config),cube,edge),target,x*sizeof(float4),y);
 }
 #include "nvtexture12.cuh"
 struct Bridge {
-    DisplayConfig color;
+    DisplayConfig color; float3* cube=nullptr; int edge=0;
     bool dx12=false;
     Shared12 shared;
     HMODULE lib=nullptr;
@@ -88,7 +88,7 @@ struct Bridge {
     Metadata meta{};
     const char* problem=nullptr;
     unsigned surfaces=0;
-    ~Bridge(){
+    ~Bridge(){if(cube)cudaFree(cube);
         if(meta.luma)unmap(decoder,(CUdeviceptr)meta.luma);
         if(resource)cudaGraphicsUnregisterResource(resource);
         if(parser)destroyParser(parser);
@@ -248,8 +248,8 @@ struct Bridge {
     }
     void launch(cudaSurfaceObject_t surf){
         dim3 grid((meta.width+15)/16,(meta.height+15)/16);
-        if(meta.bits==10)convertFrame<unsigned short><<<grid,dim3(16,16)>>>(meta,surf,color);
-        else convertFrame<unsigned char><<<grid,dim3(16,16)>>>(meta,surf,color);
+        if(meta.bits==10)convertFrame<unsigned short><<<grid,dim3(16,16)>>>(meta,surf,color,cube,edge);
+        else convertFrame<unsigned char><<<grid,dim3(16,16)>>>(meta,surf,color,cube,edge);
         check(cudaGetLastError());check(cudaStreamSynchronize(0));
     }
     void download(float* dst){
@@ -288,3 +288,15 @@ API int kiri_nv_color(Bridge* s,int mode,float white,float peak,float exposure){
     return 0;
 }
 #include "nvencode.cuh"
+
+API int kiri_nv_cube(Bridge* s,const float* host,int edge){
+    if(!s||edge<0||edge==1||edge>65||(edge && !host))return -1;
+    float3* next=nullptr;
+    if(edge){
+        size_t bytes=sizeof(float3)*edge*edge*edge;
+        if(cudaMalloc(&next,bytes)!=cudaSuccess)return -1;
+        if(cudaMemcpy(next,host,bytes,cudaMemcpyHostToDevice)!=cudaSuccess){cudaFree(next);return -1;}
+    }
+    if(s->cube)cudaFree(s->cube);
+    s->cube=next;s->edge=edge;return 0;
+}

@@ -1,6 +1,7 @@
 import kiriscope;
 import std.stdio,std.exception,std.algorithm,std.math,std.datetime.stopwatch;
 extern(C) void* refBegin();
+extern(C) void refMatrix(const(float)*);
 extern(C) void refEnd(void*);
 extern(C) double refColor(void*,const(void)*,int,int,int,int,float*);
 void main(string[] args){
@@ -9,7 +10,18 @@ void main(string[] args){
     scope(exit)refEnd(cv);
     auto b=new NvBridge("build/kiri_nv.dll",args[1],NvTarget.directX12);
     scope(exit)b.close();
-    b.setDisplay(DisplaySettings(DisplayMode.rec709));
+    bool matrix=args.length>2 && args[2]=="aces";
+    b.setDisplay(DisplaySettings(matrix?DisplayMode.linear709:DisplayMode.rec709));
+    if(matrix){
+        auto profiles=new ColorProfiles("build/kiri_profiles.dll");
+        scope(exit)profiles.close();
+        auto cube=ColorCube.identity();
+        profiles.ocio(cube.rgb,"ocio://default","Linear Rec.709 (sRGB)","ACEScg");
+        b.setCube(cube);
+        float[] basis=[1f,0f,0f,0f,1f,0f,0f,0f,1f];
+        profiles.ocio(basis,"ocio://default","Linear Rec.709 (sRGB)","ACEScg");
+        refMatrix(basis.ptr);
+    }
     NvFrame f;
     writeln("frame,kiri_us,opencv_cuda_us,mae_rgb,max_rgb");
     foreach(i;0..144){
@@ -20,13 +32,13 @@ void main(string[] args){
             auto timer=StopWatch(AutoStart.yes);
             b.refresh();
             a[j]=timer.peek.total!"nsecs"/1000.;
-            c[j]=refColor(cv,f.luma,f.pitch,f.width,f.height,116,null);
+            c[j]=refColor(cv,f.luma,f.pitch,f.width,f.height,matrix?216:116,null);
             enforce(c[j]>=0);
         }
         sort(a[1..$]);sort(c[1..$]);
         auto img=b.download();
         auto other=Mat32f(f.width,f.height,4);
-        enforce(refColor(cv,f.luma,f.pitch,f.width,f.height,116,other.pixels.ptr)>=0);
+        enforce(refColor(cv,f.luma,f.pitch,f.width,f.height,matrix?216:116,other.pixels.ptr)>=0);
         double err=0,total=0;
         foreach(k,v;img.pixels){
             if(k%4==3)continue;

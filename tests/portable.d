@@ -9,6 +9,14 @@ void main(){
         auto g=new PortableVision(b,b==Backend.vulkan?"build/kiri_vk.dll":"build/kiri_dx12.dll");
         scope(exit)g.close();
         writeln(b);
+        foreach(n;[1080,2160,3840,4096]){
+            auto input=new float[2*n];
+            foreach(i,ref v;input)v=(i%31)/31.0f;
+            auto z=input.dup;
+            g.fft32InPlace(z,n,1);
+            g.fft32InPlace(z,n,1,true);
+            foreach(i,v;z)enforce(abs(v-input[i])<1e-4);
+        }
         foreach(w;[1,5,16,39,127,320]){
             int h=w==1?1:15;
             auto a=Mat64f(w,h);

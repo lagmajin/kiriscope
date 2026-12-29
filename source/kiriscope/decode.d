@@ -84,6 +84,7 @@ final class ResidentDecoder {
 }
 
 import kiriscope.mat : Mat32f;
+import kiriscope.profiles : ColorCube;
 
 enum DisplayMode { sourceLinear, linear709, rec709, sRGB }
 struct DisplaySettings {
@@ -120,9 +121,21 @@ final class NvBridge {
     private alias Start=extern(C) void* function(void*,int,int,int,char*);
     private alias Submit=extern(C) int function(void*,void*,const(ubyte)**,char*);
     private alias Finish=extern(C) int function(void*,char*);
+    private alias QueueFrame=extern(C) int function(void*,void*,char*);
+    private alias CollectFrame=extern(C) int function(void*,const(ubyte)**,char*);
+    private bool pending;
     private void* encoder;
     private Submit submit;
     private Finish finish;
+    /// Applied after the display transform. The cube must preserve the output
+    /// encoding indicated by the selected mode when exporting tagged video.
+    void setCube(const ColorCube cube=ColorCube.init){
+        enforce(state && !encoder);
+        if(cube.edge || cube.rgb.length)cube.validate();
+        alias Upload=extern(C) int function(void*,const(float)*,int);
+        enforce(!plugin.symbol!Upload("kiri_nv_cube")(state,cube.rgb.ptr,cube.edge),"Cannot upload 3D LUT");
+        if(current.texture)refresh();
+    }
     void setDisplay(DisplaySettings cfg){
         enforce(state && !encoder);
         enforce(!plugin.symbol!Color("kiri_nv_color")(state,cfg.mode,cfg.white,cfg.peak,cfg.exposure),"Invalid display settings");
@@ -139,14 +152,32 @@ final class NvBridge {
     }
     /// Return one owned HEVC Annex B packet for the current texture.
     ubyte[] encodeFrame(){
-        enforce(encoder && current.texture);
+        enforce(encoder && current.texture && !pending);
         const(ubyte)* data;
         char[512] error;
         int n=submit(encoder,state,&data,error.ptr);
         enforce(n>0,error.ptr.fromStringz.idup);
         return data[0..n].dup;
     }
+    /// Pack the current texture, then encode in parallel with next().
+    void queueEncode(){
+        enforce(encoder && current.texture && !pending);
+        char[512] error;
+        enforce(!plugin.symbol!QueueFrame("kiri_hevc_queue")(encoder,state,error.ptr),error.ptr.fromStringz.idup);
+        pending=true;
+    }
+    /// Retrieve the previous packet before queueing another frame.
+    ubyte[] collectEncode(){
+        enforce(encoder && pending);
+        const(ubyte)* data;
+        char[512] error;
+        int n=plugin.symbol!CollectFrame("kiri_hevc_collect")(encoder,&data,error.ptr);
+        pending=false;
+        enforce(n>0,error.ptr.fromStringz.idup);
+        return data[0..n].dup;
+    }
     void finishEncode(){
+        enforce(!pending,"Collect the last HEVC packet first");
         if(!encoder)return;
         char[512] error;
         scope(exit)encoder=null;
@@ -183,6 +214,8 @@ final class NvBridge {
     }
     void close(){
         scope(exit){if(state !is null)release(state);state=null;plugin.close();}
+        // On early close, drain outstanding work and discard the unread packet.
+        pending=false;
         finishEncode();
     }
 }

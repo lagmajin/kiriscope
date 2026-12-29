@@ -6,8 +6,10 @@ groupshared float2 fftTile[2048];
 
 void tiledSpectrum(uint row,uint lane){
     bool column=(level&1)!=0,inv=(level&2)!=0;
-    uint len=column?h:w;
-    for(uint k=lane;k<len;k+=256)fftTile[k]=readZ(column?k*w+row:row*w+k);
+    uint parts=1+(level>>2),part=row%parts;
+    row/=parts;
+    uint len=(column?h:w)/parts;
+    for(uint k=lane;k<len;k+=256)fftTile[k]=readZ(column?(k*parts+part)*w+row:row*w+k*parts+part);
     GroupMemoryBarrierWithGroupSync();
     uint span=1,bank=0;
     [loop]while(span<len){
@@ -27,7 +29,7 @@ void tiledSpectrum(uint row,uint lane){
         bank=1024-bank;span=groupSize;
     }
     for(uint i=lane;i<len;i+=256)
-        writeZ(column?i*w+row:row*w+i,inv?fftTile[bank+i]/len:fftTile[bank+i]);
+        writeZ(column?(part*len+i)*w+row:row*w+part*len+i,inv?fftTile[bank+i]/len:fftTile[bank+i]);
 }
 uint fetchGray(uint x,uint y){
     uint idx=y*src[0]+x;

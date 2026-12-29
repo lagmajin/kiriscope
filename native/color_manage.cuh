@@ -35,3 +35,19 @@ __device__ float4 displayRGB(float4 v, Metadata m,DisplayConfig cfg){
     if(cfg.mode==3)return make_float4(srgb(r),srgb(g),srgb(b),1);
     return make_float4(r,g,b,1);
 }
+// Red varies fastest. Tetrahedral interpolation needs four vertices.
+__device__ float4 applyCube(float4 v,const float3* lut,int n){
+    if(!lut)return v;
+    float x=unit(v.x)*(n-1),y=unit(v.y)*(n-1),z=unit(v.z)*(n-1);
+    int i=min(int(x),n-2),j=min(int(y),n-2),k=min(int(z),n-2);
+    x-=i;y-=j;z-=k;
+    int a=1,b=n,c=n*n;
+    if(x<y){float t=x;x=y;y=t;int q=a;a=b;b=q;}
+    if(y<z){float t=y;y=z;z=t;int q=b;b=c;c=q;}
+    if(x<y){float t=x;x=y;y=t;int q=a;a=b;b=q;}
+    auto p=lut+i+n*(j+n*k);
+    float3 A=p[0],B=p[a],C=p[a+b],D=p[a+b+c];
+    return make_float4(A.x*(1-x)+B.x*(x-y)+C.x*(y-z)+D.x*z,
+                       A.y*(1-x)+B.y*(x-y)+C.y*(y-z)+D.y*z,
+                       A.z*(1-x)+B.z*(x-y)+C.z*(y-z)+D.z*z,v.w);
+}

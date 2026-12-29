@@ -13,7 +13,7 @@ if(!$SkipBuild){
     nvcc --use-local-env -arch=native -std=c++17 -O3 -shared "-I$NvHeaders" "-I$Prefix/include" "-L$Prefix/lib" native/nvbridge.cu -lavcodec -lavformat -lavutil -ldxgi -ld3d11 -ld3d12 -lcuda -o build/kiri_nv.dll
     cl /nologo /std:c++17 /EHsc /MD /O2 /LD /Ibuild/cvgpu /Ibuild/extra/modules/cudafilters/include /Ibuild/extra/modules/cudaimgproc/include /Ibuild/cvsrc/modules/core/include /Ibuild/cvsrc/modules/imgproc/include /Ibuild/cvsrc/modules/features2d/include /Ibuild/cvsrc/modules/flann/include /Ibuild/extra/modules/cudaarithm/include /Ibuild/extra/modules/cudafeatures2d/include /Ibuild/extra/modules/cudawarping/include benchmarks/device_reference.cpp /Fobuild/device_reference.obj /link /LIBPATH:build/cvgpu/lib opencv_core4130.lib opencv_imgproc4130.lib opencv_features2d4130.lib opencv_cudafeatures2d4130.lib opencv_cudaarithm4130.lib opencv_cudawarping4130.lib /OUT:build/device_ref.dll /IMPLIB:build/device_ref.lib
     ldc2 -O3 -release -fp-contract=off -Isource benchmarks/device.d build/device_ref.lib (Get-ChildItem source/kiriscope/*.d).FullName "$Prefix/lib/libpng16.lib" --of=build/devbench.exe
-    foreach($name in 'tone','stream'){
+    foreach($name in 'tone','stream','uhd'){
         ldc2 -O3 -release -fp-contract=off -Isource "benchmarks/$name.d" build/device_ref.lib (Get-ChildItem source/kiriscope/*.d).FullName "$Prefix/lib/libpng16.lib" "--of=build/$name.exe"
     }
     foreach($name in 'nvbridge','accelerate','portable'){

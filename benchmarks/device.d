@@ -33,7 +33,7 @@ void main(){
     scope(exit)dx.close();
     auto log=File("build/device.csv","w");
     log.writeln("op,width,height,backend,us,max_vs_double,max_vs_cv");
-    enum names=["opencv_cuda","cuda","vulkan","dx12"];
+    enum names=["opencv_cuda","cuda","vulkan","dx12","vulkan_single","dx12_single"];
     enum spectrumNames=["opencv_cuda","cuda","vulkan","dx12","cuda32","vulkan_global","dx12_global"];
     foreach(shape;[[256,256],[320,180],[640,360],[257,127]])foreach(cosine;[false,true]){
         int w=shape[0],h=shape[1],n=w*h;
@@ -119,7 +119,8 @@ void main(){
                             cu.stageOrb(0,a);cu.stageOrb(1,b);cu.pairOrb();
                             m=cu.readMatches();p=cu.readPoints(0);q=cu.readPoints(1);
                         }else{
-                            auto g=index==2?vk:dx;
+                            auto g=index%2==0?vk:dx;
+                            g.batchOrb=index<4;
                             g.stageOrb(0,a);g.stageOrb(1,b);g.pairOrb();
                             m=g.readMatches();p=g.readPoints(0);q=g.readPoints(1);
                         }

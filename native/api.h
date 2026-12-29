@@ -15,7 +15,7 @@ struct Request {
   uint *host;
   char error[512];
   uint groupsX() const {
-    if(sobel==38)return level&1?w:h;
+    if(sobel==38)return (level&1?w:h)*(1+(level>>2));
     if(sobel==32)return 256;
     if(sobel==35)return (((level>>1)&4095)+256)/256;
     if(sobel==36)return 8192;
@@ -68,7 +68,7 @@ template <class Device> int invoke(void **state, Request *r) noexcept {
 #endif
 #ifdef KIRI_PATCH_SEARCH
     case 13:
-      if(r->sobel<22 || r->sobel>38)throw std::runtime_error("Invalid vision operation");
+      if(r->sobel<22 || r->sobel>40)throw std::runtime_error("Invalid vision operation");
       d->dispatch(*a,*b,*r);
       break;
 #endif

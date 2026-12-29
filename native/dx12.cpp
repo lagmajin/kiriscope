@@ -226,10 +226,21 @@ struct Device {
     cmd->SetComputeRootSignature(root.Get());
     cmd->SetComputeRootShaderResourceView(0, src->GetGPUVirtualAddress());
     cmd->SetComputeRootUnorderedAccessView(1, dst->GetGPUVirtualAddress());
-    uint constants[] = {w, h, sobel, level};
-    cmd->SetComputeRoot32BitConstants(2, 4, constants, 0);
-    cmd->Dispatch(r.groupsX(),r.groupsY(),1);
-
+    // Keep identical bindings throughout one pyramid level or mutual match.
+    uint last=r.op==13 && sobel==39 ? 35 :
+              r.op==13 && sobel==40 ? 37 : sobel;
+    if(last!=sobel)r.sobel=last==35?29:36;
+    for(;;){
+      uint constants[]={w,h,r.sobel,level};
+      cmd->SetComputeRoot32BitConstants(2,4,constants,0);
+      cmd->Dispatch(r.groupsX(),r.groupsY(),1);
+      if(r.sobel==last)break;
+      ++r.sobel;
+      D3D12_RESOURCE_BARRIER barrier{};
+      barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;
+      cmd->ResourceBarrier(1,&barrier);
+    }
+    r.sobel=sobel;
     if(r.op!=11)end();
   }
 };

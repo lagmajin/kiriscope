@@ -69,7 +69,13 @@ void main(string[] args){
                     encoder.beginEncode(60,1);
                     enforce(collectException(encoder.setDisplay(DisplaySettings.init)) !is null);
                 }
-                output.rawWrite(encoder.encodeFrame());
+                if(mode==DisplayMode.rec709){
+                    if(i)output.rawWrite(encoder.collectEncode());
+                    encoder.queueEncode();
+                    enforce(collectException(encoder.queueEncode()) !is null);
+                    enforce(collectException(encoder.finishEncode()) !is null);
+                    if(i==7)output.rawWrite(encoder.collectEncode());
+                }else output.rawWrite(encoder.encodeFrame());
             }
             encoder.finishEncode();
             output.close();

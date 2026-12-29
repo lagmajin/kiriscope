@@ -1,5 +1,7 @@
 # GPU常駐ORB、共有メモリFFTと4K HDR動画出力
 
+このページは初期版の計測記録。[共有メモリの4K対応、非同期出力とICC・OCIOの追加](gpu-overlap.md)も参照。
+
 [ビルド・入力準備](device.md)に従い benchmarks/device.ps1 でDLLとシェーダーを一緒に更新する。nv-codec-headers は nvEncodeAPI.h も必要。実測は Windows、RTX 4070 Ti、CUDA 13.2、OpenCV CUDA 4.13。数値は環境に依存する。
 
 ## Vulkan・DirectX 12

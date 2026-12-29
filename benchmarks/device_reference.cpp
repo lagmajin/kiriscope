@@ -93,9 +93,13 @@ API double refOrb(Oracle* r,int w,int h,uchar* x,uchar* y,Pair* out,int* count){
 
 // Same mapped P016 surface. BT.2020 NCL limited range, inverse PQ or HLG.
 // Readback for correctness is intentionally outside the timed section.
+// Optional column-major linear RGB matrix, evaluated after tone mapping.
+static thread_local float linearMap[9];
+API void refMatrix(const float* m){for(int i=0;i<9;i++)linearMap[i]=m[i];}
 API double refColor(Oracle* ref,const void* ptr,int pitch,int w,int h,int transfer,float* rgba){
     try{
-        bool tone=transfer==116; // benchmark-only PQ -> Rec.709
+        bool matrix=transfer==216;
+        bool tone=transfer==116||matrix; // benchmark-only PQ -> Rec.709
         if(tone)transfer=16;
         G y(h,w,CV_16UC1,const_cast<void*>(ptr),pitch);
         G uv(h/2,w/2,CV_16UC2,(uchar*)ptr+size_t(h)*pitch,pitch);
@@ -154,11 +158,23 @@ API double refColor(Oracle* ref,const void* ptr,int pitch,int w,int h,int transf
             for(int i=0;i<3;i++){
                 g::multiply(k,p[i],p[7]);g::add(mapped,p[7],p[7]);
                 g::max(p[7],0.,p[7]);g::min(p[7],1.,p[7]);
+                if(matrix){
+                    p[7].copyTo(p[16+i]);
+                    p[16+i].setTo(cv::Scalar::all(0),p[10]);
+                    continue;
+                }
                 g::pow(p[7],.45,p[8]);p[8].convertTo(p[16+i],CV_32F,1.099,-.099);
                 g::compare(p[7],cv::Scalar::all(.018),p[9],cv::CMP_LT);
                 p[7].convertTo(p[8],CV_32F,4.5);p[8].copyTo(p[16+i],p[9]);
                 p[16+i].setTo(cv::Scalar::all(0),p[10]);
             }
+        }
+        if(matrix){
+            for(int i=0;i<3;i++){
+                g::addWeighted(p[16],linearMap[i],p[17],linearMap[i+3],0,p[i]);
+                g::addWeighted(p[i],1,p[18],linearMap[i+6],0,p[i]);
+            }
+            for(int i=0;i<3;i++)p[i].copyTo(p[16+i]);
         }
         p[19].create(h,w,CV_32F);p[19].setTo(cv::Scalar::all(1));
         g::merge(&p[16],4,p[20]);

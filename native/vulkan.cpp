@@ -241,9 +241,22 @@ struct Device {
     cmd.bindPipeline(vk::PipelineBindPoint::eCompute, *pipeline);
     cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, *layout, 0, set,
                            {});
-    cmd.pushConstants(*layout, compute, 0, sizeof(params), params);
-    cmd.dispatch(r.groupsX(),r.groupsY(),1);
-
+    // Keep identical bindings throughout one pyramid level or mutual match.
+    uint last=r.op==13 && sobel==39 ? 35 :
+              r.op==13 && sobel==40 ? 37 : sobel;
+    if(last!=sobel)r.sobel=last==35?29:36;
+    for(;;){
+      params[2]=r.sobel;
+      cmd.pushConstants(*layout,compute,0,sizeof(params),params);
+      cmd.dispatch(r.groupsX(),r.groupsY(),1);
+      if(r.sobel==last)break;
+      ++r.sobel;
+      vk::MemoryBarrier barrier(vk::AccessFlagBits::eShaderWrite,
+        vk::AccessFlagBits::eShaderRead|vk::AccessFlagBits::eShaderWrite);
+      cmd.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader,
+        vk::PipelineStageFlagBits::eComputeShader,{},barrier,{},{});
+    }
+    r.sobel=sobel;
     if(r.op!=11)end();
   }
 };

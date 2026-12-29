@@ -1,5 +1,6 @@
 // Main10 Annex B low-delay encoder, with one CUDA P010 surface.
 #include <vector>
+#include <future>
 namespace {
 __device__ float encodeHdr(float x,int transfer){
     x=unit(x);
@@ -39,7 +40,10 @@ struct Hevc {
     uint64_t count=0;
     bool finished=false;
     std::vector<unsigned char> packet;
+    CUcontext device=nullptr;
+    std::future<void> pending;
     ~Hevc(){
+        if(pending.valid())pending.wait();
         if(mapped)api.nvEncUnmapInputResource(session,mapped);
         if(stream)api.nvEncDestroyBitstreamBuffer(session,stream);
         if(registered)api.nvEncUnregisterResource(session,registered);
@@ -74,7 +78,7 @@ struct Hevc {
         require(cuCtxGetCurrent(&context)==CUDA_SUCCESS && context,"CUDA context unavailable");
         NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS open{};
         open.version=NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER;
-        open.apiVersion=NVENCAPI_VERSION;open.device=context;open.deviceType=NV_ENC_DEVICE_TYPE_CUDA;
+        open.apiVersion=NVENCAPI_VERSION;device=context;open.device=context;open.deviceType=NV_ENC_DEVICE_TYPE_CUDA;
         ok(api.nvEncOpenEncodeSessionEx(&open,&session),"Open session");
         NV_ENC_INITIALIZE_PARAMS config{};
         config.version=NV_ENC_INITIALIZE_PARAMS_VER;
@@ -113,10 +117,20 @@ struct Hevc {
         NV_ENC_CREATE_BITSTREAM_BUFFER buf{};buf.version=NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
         ok(api.nvEncCreateBitstreamBuffer(session,&buf),"Create bitstream buffer");stream=buf.bitstreamBuffer;
     }
-    void submit(Bridge* s){
+    void submit(Bridge* s,bool background=false){
+        require(!pending.valid(),"Collect pending packet first");
         require(!finished && s->dx12 && profile(s)==transfer && width==s->meta.width && height==s->meta.height,"Changed frame format");
         pack420<<<dim3((width+31)/32,(height+31)/32),dim3(16,16)>>>(s->shared.surface,pixels,int(pitch/2),width,height,transfer);
         check(cudaGetLastError());check(cudaStreamSynchronize(0));
+        if(!background){encode();return;}
+        // The worker only owns the packed CUDA buffer, never the decoder's mapping.
+        pending=std::async(std::launch::async,[this]{
+            require(cuCtxPushCurrent(device)==CUDA_SUCCESS,"Cannot attach encoder context");
+            struct Pop{~Pop(){CUcontext c;cuCtxPopCurrent(&c);}} pop;
+            encode();
+        });
+    }
+    void encode(){
         NV_ENC_MAP_INPUT_RESOURCE input{};input.version=NV_ENC_MAP_INPUT_RESOURCE_VER;input.registeredResource=registered;
         ok(api.nvEncMapInputResource(session,&input),"Map NVENC input");mapped=input.mappedResource;
         NV_ENC_PIC_PARAMS pic{};pic.version=NV_ENC_PIC_PARAMS_VER;
@@ -134,6 +148,7 @@ struct Hevc {
         count++;
     }
     void finish(){
+        if(pending.valid())pending.get();
         if(finished)return;
         NV_ENC_PIC_PARAMS pic{};pic.version=NV_ENC_PIC_PARAMS_VER;pic.encodePicFlags=NV_ENC_PIC_FLAG_EOS;
         ok(api.nvEncEncodePicture(session,&pic),"Drain encoder");finished=true;
@@ -154,4 +169,14 @@ API int kiri_hevc_close(Hevc* e,char* error){
     std::unique_ptr<Hevc> owner(e);
     try{e->finish();return 0;}
     catch(const std::exception& ex){snprintf(error,512,"%s",ex.what());return -1;}
+}
+API int kiri_hevc_queue(Hevc* e,Bridge* s,char* error){
+    try{e->submit(s,true);return 0;}
+    catch(const std::exception& ex){snprintf(error,512,"%s",ex.what());return -1;}
+}
+API int kiri_hevc_collect(Hevc* e,const unsigned char** data,char* error){
+    try{
+        require(e->pending.valid(),"No queued frame");
+        e->pending.get();*data=e->packet.data();return int(e->packet.size());
+    }catch(const std::exception& ex){snprintf(error,512,"%s",ex.what());return -1;}
 }
