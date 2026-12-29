@@ -102,7 +102,7 @@ void main(string[] args) {
     assert(check[0]==100 && allocated==ctx.stats.allocations);
     first.close();first.close();
     assertThrown(first.upload(light));
-    second.upload(dark).blur(1).temporal(128).download(check);
+    second.upload(dark).blur(1).temporalDownload(check,128);
     assert(check[0]==50);
     second.close();ctx.trim();
     assert(ctx.stats.reservedBytes==0);

@@ -1,5 +1,6 @@
 module kiriscope.accelerate;
 
+
 import kiriscope.mat : Mat8,Mat64f;
 import kiriscope.features : OrbPoint,BinaryMatch,pattern;
 import kiriscope.spectral : SpectrumValue;
@@ -108,11 +109,22 @@ final class CudaVision {
     /// Multiply unshifted complex bins by a Gaussian or its complement.
     /// Sigma is measured in cycles per pixel. Call after residentFFT().
     void frequencyFilter(float sigma,bool highPass=false){
+        applyGain(sigma,highPass?1:0);
+    }
+    /// Unit amount unsharp masking in the unshifted spectrum.
+    void frequencySharpen(float sigma){applyGain(sigma,2);}
+    void frequencyBand(float lower,float upper){
+        enforce(lower>=1e-6f && lower<upper && upper<=1);
+        enforce(resident && residentW);
+        alias Band=extern(C) int function(void*,float,float);
+        enforce(!plugin.symbol!Band("kiri_band")(resident,.5f/(lower*lower),.5f/(upper*upper)));
+    }
+    private void applyGain(float sigma,int mode){
         enforce(sigma>=1e-6f && sigma<=1.0f,"Expected sigma in [1e-6,1]");
         float scale=0.5f/(sigma*sigma);
         enforce(resident && residentW);
         alias Gain=extern(C) int function(void*,float,int);
-        enforce(!plugin.symbol!Gain("kiri_frequency")(resident,scale,highPass),"CUDA frequency filter failed");
+        enforce(!plugin.symbol!Gain("kiri_frequency")(resident,scale,mode),"CUDA frequency filter failed");
     }
     void readSpectrum(float[] samples){
         enforce(resident && residentW && samples.length==2L*residentW*residentH);
@@ -145,6 +157,20 @@ final class CudaVision {
     /// Device pointer on the current CUDA context. Keep alive through completion.
     void stageDeviceOrb(int slot,const(void)* src,int pitch,int w,int h,int limit=500,int levels=4,int threshold=20){
         stageInput(slot,src,pitch,w,h,limit,levels,threshold,true);
+    }
+
+    auto trackOrb(T)(const Mat8 first,T ctx,int limit=500,int levels=4,int threshold=20){
+        import kiriscope.compute : ResidentLK;
+        enforce(limit>0 && limit<=4096 && session !is null);
+        stageOrb(0,first,limit,levels,threshold);
+        alias Seed=extern(C) int function(void*,void*,uint,int);
+        auto seed=plugin.symbol!Seed("kiri_seed_flow");
+        int n=seed(session,null,0,0);
+        enforce(n>=0 && n<=limit,"CUDA ORB count");
+        if(!n)return cast(ResidentLK)null;
+        return new ResidentLK(ctx,first.width,first.height,n,(void* dst){
+            enforce(dst && !seed(session,dst,n,first.width*first.height),"CUDA LK handoff");
+        });
     }
     void pairOrb(int maxDistance=64){
         enforce(session && !pair(session,maxDistance),"Stage both ORB slots before pairing");

@@ -13,7 +13,9 @@ void main(){
         gpu.stageSpectrum(dc,37,35);
         gpu.residentFFT();
         enforce(collectException(gpu.frequencyFilter(0)) !is null);
-        gpu.frequencyFilter(.09f,true);
+        enforce(collectException(gpu.frequencyBand(.1f,.1f)) !is null);
+        gpu.frequencySharpen(.1f);
+        gpu.frequencyBand(.03f,.1f);
         gpu.residentFFT(true);
         gpu.readSpectrum(dc);
         foreach(v;dc)enforce(abs(v)<1e-4);
@@ -51,6 +53,25 @@ void main(){
     foreach(y;0..a.height)foreach(ref v;a.row(y)){r=1664525*r+1013904223;v=cast(ubyte)(r>>24);}
     auto p=detectOrb(a),q=gpu.detectOrb(a);
     enforce(p.length==q.length && p.length>100);
+    {
+        import kiriscope.compute : Backend,Context;
+        auto ctx=Context.open(Backend.cuda,"build/kiri_cuda.dll");
+        scope(exit)ctx.close();
+        enforce(gpu.trackOrb(Mat8(64,64),ctx) is null);
+        auto t=gpu.trackOrb(a,ctx);
+        scope(exit)t.close();
+        enforce(t.length==p.length);
+        auto next=Mat8(a.width,a.height);
+        a.copyTo(next);
+        auto results=new FlowResult[t.length];
+        foreach(i;0..2){
+            t.advance(next.pixels);
+            t.download(results);
+            size_t good;
+            foreach(j,hit;results)if(hit.found && abs(hit.position.x-p[j].x)<.1 && abs(hit.position.y-p[j].y)<.1)good++;
+            enforce(good>p.length/2);
+        }
+    }
     int diff;
     foreach(i,x;p){
         enforce(x.x==q[i].x && x.y==q[i].y && x.score==q[i].score);

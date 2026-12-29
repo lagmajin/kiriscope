@@ -68,6 +68,7 @@ struct Device {
   }
 };
 EXPORT int kiriscope_v2_cuda(void **state, Request *r) {
+  if(r->op==14 && r->src){ r->dst=static_cast<Buffer*>(r->src)->ptr;return 0; }
   return invoke<Device>(state, r);
 }
 #include "tracking.cuh"

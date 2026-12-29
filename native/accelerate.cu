@@ -375,17 +375,42 @@ KAPI int kiri_fft32(Session* s,cufftComplex* data,int w,int h,int inverse){
     return status?status:kiri_spectrum(s,data,w,h,3);
 }
 
-__global__ void frequencyGain(cufftComplex* z,int w,int h,float scale,int high){
+__global__ void frequencyGain(cufftComplex* z,int w,int h,float scale,int high,float lower=0){
     int i=blockIdx.x*blockDim.x+threadIdx.x;
     if(i>=w*h)return;
     int x=i%w,y=i/w;
     float u=float(min(x,w-x))/w,v=float(min(y,h-y))/h;
     float g=expf(-(u*u+v*v)*scale);
-    if(high)g=1-g;
+    if(high==3)g*=1-expf(-(u*u+v*v)*lower);
+    else if(high==2)g=2-g;
+    else if(high)g=1-g;
     z[i].x*=g;z[i].y*=g;
+}
+KAPI int kiri_band(Session* s,float lower,float upper){
+    if(!s||!s->fp32.p||!(lower>upper && upper>0))return -1;
+    frequencyGain<<<(s->singleW*s->singleH+255)/256,256>>>(s->fp32.p,s->singleW,s->singleH,upper,3,lower);
+    return int(cudaStreamSynchronize(0));
 }
 KAPI int kiri_frequency(Session* s,float scale,int high){
     if(!s||!s->fp32.p||!(scale>0))return -1;
     frequencyGain<<<(s->singleW*s->singleH+255)/256,256>>>(s->fp32.p,s->singleW,s->singleH,scale,high);
+    return int(cudaStreamSynchronize(0));
+}
+
+__global__ void seedFlow(const Point* p,float2* xy,unsigned n){
+    unsigned i=blockIdx.x*blockDim.x+threadIdx.x;
+    if(i<n)xy[i]=make_float2(float(p[i].x),float(p[i].y));
+}
+// Called immediately after host-backed slot 0, on the same CUDA device.
+KAPI int kiri_seed_flow(Session* s,unsigned* dst,unsigned n,int bytes){
+    if(!s||!s->limits[0]||!s->original.p)return -1;
+    if(!dst){
+        unsigned count=0;
+        if(cudaMemcpy(&count,s->counts.p,4,cudaMemcpyDeviceToHost))return -2;
+        return count<=s->limits[0]?int(count):-3;
+    }
+    if(!n||n>s->limits[0]||bytes<=0)return -4;
+    seedFlow<<<(n+255)/256,256>>>(s->resident[0].p,reinterpret_cast<float2*>(dst+20),n);
+    if(cudaGetLastError()||cudaMemcpy(dst+20+2*n,s->original.p,bytes,cudaMemcpyDeviceToDevice))return -5;
     return int(cudaStreamSynchronize(0));
 }

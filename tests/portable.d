@@ -58,7 +58,9 @@ void main(){
             g.stageSpectrum(dc,37,35);
             g.residentFFT();
             enforce(collectException(g.frequencyFilter(0)) !is null);
-            g.frequencyFilter(.09f,true);
+            enforce(collectException(g.frequencyBand(.1f,.1f)) !is null);
+            g.frequencySharpen(.1f);
+            g.frequencyBand(.03f,.1f);
             g.residentFFT(true);
             g.readSpectrum(dc);
             foreach(v;dc)enforce(abs(v)<1e-4);

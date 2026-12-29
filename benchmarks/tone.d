@@ -23,12 +23,12 @@ void main(string[] args){
         profiles.ocio(basis,"ocio://default","Linear Rec.709 (sRGB)","ACEScg");
         refMatrix(basis.ptr);
     }
-    bool icc=args.length==5 && (args[2]=="icc" || args[2]=="adaptive" || args[2]=="auto" || args[2]=="lab");
+    bool icc=args.length==5 && (args[2]=="icc" || args[2]=="adaptive" || args[2]=="auto" || (args[2]=="lab" || args[2]=="de00"));
     if(icc){
         auto profiles=new ColorProfiles("build/kiri_profiles.dll");
         scope(exit)profiles.close();
         ColorCube cube;
-        if(args[2]=="auto" || args[2]=="lab"){
+        if(args[2]=="auto" || (args[2]=="lab" || args[2]=="de00")){
             auto calibration=new NvBridge("build/kiri_nv.dll",args[1],NvTarget.directX12);
             scope(exit)calibration.close();
             calibration.setDisplay(DisplaySettings(DisplayMode.sRGB));
@@ -36,8 +36,8 @@ void main(string[] args){
             auto img=calibration.download();
             float[] rgb;
             for(int j=3;j<first.width*first.height;j+=211)rgb~=img.pixels[j*4..j*4+3];
-            auto choice=args[2]=="lab"?
-                profiles.selectICC(args[3],args[4],.05,.6,129,RenderingIntent.relative,rgb,CubeMetric.labDisplayP3):
+            auto choice=(args[2]=="lab" || args[2]=="de00")?
+                profiles.selectICC(args[3],args[4],.05,.6,129,RenderingIntent.relative,rgb,args[2]=="de00"?CubeMetric.de00DisplayP3:CubeMetric.labDisplayP3):
                 profiles.selectICC(args[3],args[4],.00015,.003,129,RenderingIntent.relative,rgb);
             enforce(choice.accepted,"No LUT meets both sample error limits");
             cube=choice.cube;

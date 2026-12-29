@@ -9,11 +9,13 @@ $env:PATH="$PWD/build/cvgpu/bin;$env:CUDA_PATH/bin/x64;$env:CUDA_PATH/bin;$Prefi
 cl /nologo /std:c++17 /EHsc /MD /O2 /LD "/I$Prefix/include" native/profiles.cpp /Fobuild/profiles.obj /link "/LIBPATH:$Prefix/lib" OpenColorIO.lib mscms.lib /OUT:build/kiri_profiles.dll /IMPLIB:build/kiri_profiles.lib
 ldc2 -O3 -release -fp-contract=off -Isource tests/profiles.d (Get-ChildItem source/kiriscope/*.d).FullName "$Prefix/lib/libpng16.lib" --of=build/profiles.exe
 ./build/profiles.exe "$env:windir/System32/spool/drivers/color/sRGB Color Space Profile.icm" $InputPQ $DisplayP3
+./build/profiles.exe "$env:windir/System32/spool/drivers/color/sRGB Color Space Profile.icm" $InputPQ $DisplayP3 de00
 ./build/tone.exe $InputPQ aces
 ./build/tone.exe $InputPQ icc "$env:windir/System32/spool/drivers/color/sRGB Color Space Profile.icm" $DisplayP3
 ./build/tone.exe $InputPQ adaptive "$env:windir/System32/spool/drivers/color/sRGB Color Space Profile.icm" $DisplayP3
 ./build/tone.exe $InputPQ auto "$env:windir/System32/spool/drivers/color/sRGB Color Space Profile.icm" $DisplayP3
 ./build/tone.exe $InputPQ lab "$env:windir/System32/spool/drivers/color/sRGB Color Space Profile.icm" $DisplayP3
+./build/tone.exe $InputPQ de00 "$env:windir/System32/spool/drivers/color/sRGB Color Space Profile.icm" $DisplayP3 | Tee-Object build/de00_cuda.csv
 ./build/uhd.exe
 ./build/resident_fft.exe
 $hashes=@{}

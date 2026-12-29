@@ -26,12 +26,12 @@ ConstantBuffer<Params> config : register(b0);
 #include "vision_tiles.hlsli"
 [numthreads(16,16,1)]
 void main(uint3 p : SV_DispatchThreadID, uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
-    if(sobel==47 || sobel==48){
+    if(sobel==47 || sobel==48 || sobel==51){
         if(p.x>=w || p.y>=h)return;
         float2 f=float2(min(p.x,w-p.x),min(p.y,h-p.y))/float2(w,h);
         float gain=exp(-dot(f,f)*asfloat(level));
         uint idx=p.y*w+p.x;
-        writeZ(idx,readZ(idx)*(sobel==47?gain:1-gain));
+        writeZ(idx,readZ(idx)*(sobel==47?gain:(sobel==51?2:1)-gain));
         return;
     }
     if(sobel==49 || sobel==50){

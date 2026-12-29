@@ -59,9 +59,11 @@ void main(string[] args){
     }
     enforce(collectException(profiles.selectICC(args[1],args[3],-1,.01)) !is null);
     enforce(profiles.selectICC(args[1],args[1],1e-5,1e-5).cube.edge==17);
-    auto labLog=File("build/perceptual.csv","w");
+    bool de00=args.length>4 && args[4]=="de00";
+    string prefix=de00?"build/de00":"build/perceptual";
+    auto labLog=File(prefix~".csv","w");
     labLog.writeln("mean_limit,peak_limit,ms,accepted,edge,adaptive,mean,peak");
-    enum metric=CubeMetric.labDisplayP3;
+    auto metric=de00?CubeMetric.de00DisplayP3:CubeMetric.labDisplayP3;
     CubeChoice selected;
     foreach(limits;[[.2,2.0],[.05,.6],[.03,.4],[.001,.01]]){
         auto sw=StopWatch(AutoStart.yes);
@@ -74,7 +76,7 @@ void main(string[] args){
             if(limits[0]==.05)selected=choice;
         }else enforce(!choice.cube.rgb.length);
     }
-    auto labCheck=File("build/perceptual_check.csv","w");
+    auto labCheck=File(prefix~"_check.csv","w");
     labCheck.writeln("frame,mean,peak");
     auto report=File("build/icc.csv","w");
     report.writeln("frame,edge,adaptive,us,max_rgb,mae_rgb");
@@ -92,7 +94,7 @@ void main(string[] args){
             double mean=0,largest=0;
             for(size_t j=0;j<samples.length;j+=3){
                 auto pos=j/3*97*4;
-                double err=deltaE76(samples[j..j+3],result.pixels[pos..pos+3],metric);
+                double err=perceptualError(samples[j..j+3],result.pixels[pos..pos+3],metric);
                 enforce(isFinite(err));mean+=err;largest=max(largest,err);
             }
             labCheck.writefln("%s,%.9g,%.9g",i,3*mean/samples.length,largest);

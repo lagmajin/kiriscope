@@ -18,7 +18,7 @@ version (Windows) {
 }
 
 
-private enum Op : uint { create, destroy, allocate, free, upload, dispatch, download, parallax, sequenceMatch, streamMatch, writeSlot, fusedPatch, studio, vision }
+private enum Op : uint { create, destroy, allocate, free, upload, dispatch, download, parallax, sequenceMatch, streamMatch, writeSlot, fusedPatch, studio, vision, deviceAddress }
 private struct Request {
     Op op;
     uint w, h, sobel, level;
@@ -813,7 +813,7 @@ final class VideoPipeline {
         ctx=null;
     }
     private void dispatch(int op) {
-        bool transient=ctx.recycleIntermediates && !job.scratch && (op==3 || op==5);
+        bool transient=ctx.recycleIntermediates && !job.scratch && (op==3 || op==5 || op==6);
         if(transient)job.scratch=ctx.acquire(job.w*4,job.h);
         scope(exit)if(transient){
             ctx.releasePair(job.scratch,null);
@@ -896,6 +896,19 @@ final class VideoPipeline {
     }
     /// Blend with the previous output in byte space. Set cut on discontinuities.
     VideoPipeline temporal(int historyWeight = 64, bool cut = false) {
+        return blendFrame(historyWeight,cut,null);
+    }
+    /// CUDA queues the final copy behind the blur without an intermediate wait.
+    void temporalDownload(ubyte[] dst,int historyWeight=64,bool cut=false){
+        checkSize(dst.length);
+        if(ctx.activeBackend!=Backend.cuda || !pendingBlur){
+            temporal(historyWeight,cut).download(dst);
+            return;
+        }
+        blendFrame(historyWeight,cut,dst.ptr);
+        ctx.counters.downloads++;
+    }
+    private VideoPipeline blendFrame(int historyWeight,bool cut,ubyte* dst){
         checkFrame();
         enforce(loaded && historyWeight >= 0 && historyWeight <= 256, "Invalid history blend");
         if (!job.history) {
@@ -903,7 +916,9 @@ final class VideoPipeline {
             cut = true;
         }
         job.blend = cut ? -1 : historyWeight;
-        dispatch(pendingBlur ? 5 : 4);
+        job.host=dst;
+        scope(exit)job.host=null;
+        dispatch(dst ? 6 : pendingBlur ? 5 : 4);
         ctx.counters.dispatches += pendingBlur ? 2 : 1;
         pendingBlur = false;
         job.mapped = 0;
@@ -1048,15 +1063,19 @@ final class ResidentLK {
     }
     // Only the count crosses the host boundary. The packed input starts
     // after the ORB pattern, and point coordinates occupy the first two words.
-    package this(Context owner,uint w,uint h,uint n){
-        enforce(n && n<=4096 && owner.orbSize && w>=33 && h>=33);
+    package this(Context owner,uint w,uint h,uint n,void delegate(void*) seed=null){
+        enforce(n && n<=4096 && owner !is null && !owner.closed && (seed ? owner.activeBackend==Backend.cuda : owner.orbSize!=0) && w>=33 && h>=33);
         ctx=owner;generation=ctx.generation;width=w;height=h;
         setup(w,h,n);
         scope(failure)ctx.releasePair(packed,work);
         ctx.call(Request(Op.upload,20,1,0,0,null,packed,host.ptr));
-        ctx.call(Request(Op.vision,n,1,49,0,ctx.orbStorage,packed));
-        ctx.call(Request(Op.vision,(w*h+3)/4,1,50,host[6],ctx.orbInput,packed));
-        ctx.counters.uploads++;ctx.counters.dispatches+=2;
+        if(seed)seed(ctx.call(Request(Op.deviceAddress,0,0,0,0,packed)));
+        else {
+            ctx.call(Request(Op.vision,n,1,49,0,ctx.orbStorage,packed));
+            ctx.call(Request(Op.vision,(w*h+3)/4,1,50,host[6],ctx.orbInput,packed));
+            ctx.counters.dispatches+=2;
+        }
+        ctx.counters.uploads++;
         if(host[1]>1){
             ctx.call(Request(Op.upload,20,1,0,0,null,work,host.ptr));
             ctx.counters.uploads++;

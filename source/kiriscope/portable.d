@@ -89,10 +89,20 @@ final class PortableVision {
     /// Multiply unshifted complex bins by a Gaussian or its complement.
     /// Sigma is measured in cycles per pixel. Call after residentFFT().
     void frequencyFilter(float sigma,bool highPass=false){
+        applyGain(sigma,highPass?1:0);
+    }
+    /// Unit amount unsharp masking in the unshifted spectrum.
+    void frequencySharpen(float sigma){applyGain(sigma,2);}
+    void frequencyBand(float lower,float upper){
+        enforce(lower>=1e-6f && lower<upper && upper<=1);
+        applyGain(lower,1);
+        applyGain(upper,0);
+    }
+    private void applyGain(float sigma,int mode){
         enforce(sigma>=1e-6f && sigma<=1.0f,"Expected sigma in [1e-6,1]");
         float scale=0.5f/(sigma*sigma);
         enforce(!closed && fftWidth>0);
-        spectrum.spectrumApply([Step(highPass?48:47,fftWidth,fftHeight,*cast(uint*)&scale)]);
+        spectrum.spectrumApply([Step(mode==2?51:47+mode,fftWidth,fftHeight,*cast(uint*)&scale)]);
     }
     void readSpectrum(float[] samples){
         enforce(!closed && fftWidth>0 && samples.length==2L*fftWidth*fftHeight);

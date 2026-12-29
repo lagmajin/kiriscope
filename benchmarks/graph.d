@@ -18,43 +18,54 @@ double timed(void delegate() fn){
 string lib(Backend b){
     return b==Backend.cuda?"build/kiri_cuda.dll":b==Backend.vulkan?"build/kiri_vk.dll":"build/kiri_dx12.dll";
 }
-void filters(T)(T g,string label,int w,int h,float[] input,float[] gold,bool high,ref File log){
+void filters(T)(T g,string label,int w,int h,float[] input,float[] gold,int mode,ref File log){
     auto result=input.dup;
     auto us=median({
         g.stageSpectrum(input,w,h);
-        double t=timed({g.residentFFT();g.frequencyFilter(.08f,high);g.residentFFT(true);});
+        double t=timed({
+            g.residentFFT();
+            if(mode==4){
+                g.frequencyFilter(.03f,true);
+                g.frequencyFilter(.08f);
+            }
+            else if(mode==3)g.frequencyBand(.03f,.08f);
+            else if(mode==2)g.frequencySharpen(.08f);
+            else g.frequencyFilter(.08f,mode==1);
+            g.residentFFT(true);
+        });
         g.readSpectrum(result);return t;
     });
     double peak=0,sum=0;
     foreach(i,x;result){
         double d=abs(x-gold[i]);enforce(isFinite(d));peak=max(peak,d);sum+=d*d;
     }
-    log.writefln("%s,%s,%s,%.2f,%.9g,%.9g",w,high,label,us,peak,sqrt(sum/input.length));
+    log.writefln("%s,%s,%s,%.2f,%.9g,%.9g",w,mode,label,us,peak,sqrt(sum/input.length));
     log.flush();enforce(peak<.0001);
 }
 void spectrum(){
     auto log=File("build/frequency.csv","w");
-    log.writeln("width,highpass,backend,us,max_cv,rmse_cv");
+    log.writeln("width,mode,backend,us,max_cv,rmse_cv");
     foreach(w;[640,3840]){
         int h=w*9/16,n=w*h;
         uint seed=23;
         auto input=new float[2*n],mask=input.dup,gold=input.dup;
         foreach(i;0..n){seed=seed*1664525+1013904223;input[i*2]=(seed>>8)/16777216.0f;input[i*2+1]=0;}
-        foreach(high;[false,true]){
+        foreach(mode;0..4){
             foreach(i;0..n){
                 int x=i%w,y=i/w;
                 double u=double(min(x,w-x))/w,v=double(min(y,h-y))/h;
                 double gain=exp(-(u*u+v*v)*.5/(.08*.08));
-                mask[2*i]=cast(float)(high?1-gain:gain);mask[2*i+1]=0;
+                mask[2*i]=cast(float)(mode==3?gain*(1-exp(-(u*u+v*v)*.5/(.03*.03))):mode==2?2-gain:mode?1-gain:gain);mask[2*i+1]=0;
             }
             auto cv=median({return spectralRef(w,h,input.ptr,mask.ptr,gold.ptr);});
-            log.writefln("%s,%s,opencv_cuda,%.2f,0,0",w,high,cv);
+            log.writefln("%s,%s,opencv_cuda,%.2f,0,0",w,mode,cv);
             auto cu=new CudaVision("build/kiri_accel.dll");scope(exit)cu.close();
-            filters(cu,"cuda",w,h,input,gold,high,log);
+            filters(cu,"cuda",w,h,input,gold,mode,log);
+            if(mode==3)filters(cu,"cuda",w,h,input,gold,4,log);
             foreach(b;[Backend.vulkan,Backend.directX12]){
                 auto g=new PortableVision(b,lib(b));scope(exit)g.close();
                 import std.conv : to;
-                filters(g,b.to!string,w,h,input,gold,high,log);
+                filters(g,b.to!string,w,h,input,gold,mode,log);
             }
         }
     }
@@ -64,25 +75,32 @@ void video(){
     auto a=new ubyte[w*h*4],b=a.dup,gold=a.dup,result=a.dup;
     foreach(i,ref v;a){v=cast(ubyte)(i*71+i/13);b[i]=cast(ubyte)(i*17+i/29);}
     auto log=File("build/reuse.csv","w");
-    log.writeln("backend,recycle,us,bytes,allocations,max_cv,mae_cv");
+    log.writeln("backend,mode,us,bytes,allocations,max_cv,mae_cv");
     auto cv=median({return videoRef(w,h,a.ptr,b.ptr,gold.ptr);});
     log.writefln("opencv_cuda,,%.2f,,,0,0",cv);
     foreach(engine;[Backend.vulkan,Backend.directX12,Backend.cuda]){
         ubyte[] baseline;
-        foreach(recycle;[false,true]){
+        foreach(mode;0..3){
+            bool recycle=mode!=0;
             auto ctx=Context.open(engine,lib(engine));scope(exit)ctx.close();
             ctx.recycleIntermediates=recycle;
             VideoPipeline[3] pipes;
             foreach(ref p;pipes)p=ctx.video(w,h,4);
             auto us=median({
                 foreach(p;pipes)p.upload(a).temporal(64,true);
-                return timed({foreach(p;pipes)p.upload(b).blur(1).temporal(64).download(result);});
+                return timed({
+                    foreach(p;pipes){
+                        auto f=p.upload(b).blur(1);
+                        if(mode==2)f.temporalDownload(result);
+                        else f.temporal(64).download(result);
+                    }
+                });
             });
             if(!recycle)baseline=result.dup;
             else enforce(result==baseline);
             int peak;long sum;
             foreach(i,v;result){auto d=abs(int(v)-gold[i]);peak=max(peak,d);sum+=d;}
-            log.writefln("%s,%s,%.2f,%s,%s,%s,%.9g",engine,recycle,us,ctx.stats.reservedBytes,ctx.stats.allocations,peak,double(sum)/gold.length);
+            log.writefln("%s,%s,%.2f,%s,%s,%s,%.9g",engine,mode,us,ctx.stats.reservedBytes,ctx.stats.allocations,peak,double(sum)/gold.length);
             log.flush();enforce(peak<=2);
             foreach(p;pipes)p.close();
             ctx.trim();enforce(!ctx.stats.reservedBytes);
@@ -103,15 +121,20 @@ void tracks(){
             auto us=median({return trackRef(w,h,a.pixels.ptr,b.pixels.ptr,stats.ptr);});
             log.writefln("%s,%s,opencv_cuda,%.2f,%d,%d,%d",name,frame,us,stats[0],stats[1],stats[2]);
             log.flush();
-            foreach(engine;[Backend.vulkan,Backend.directX12]){
-                auto g=new PortableVision(engine,lib(engine));scope(exit)g.close();
+            static foreach(engine;[Backend.vulkan,Backend.directX12,Backend.cuda]){{
+                static if(engine==Backend.cuda)auto g=new CudaVision("build/kiri_accel.dll");
+                else auto g=new PortableVision(engine,lib(engine));
+                scope(exit)g.close();
                 auto ctx=Context.open(engine,lib(engine));scope(exit)ctx.close();
                 FlowResult[] expected;
                 foreach(fused;[false,true]){
                     FlowResult[] results;
                     us=median({return timed({
                         ResidentLK track;
-                        if(fused)track=g.trackOrb(a);
+                        if(fused){
+                            static if(engine==Backend.cuda)track=g.trackOrb(a,ctx);
+                            else track=g.trackOrb(a);
+                        }
                         else{
                             auto points=g.detectOrb(a);
                             auto xy=new Point[points.length];
@@ -137,8 +160,11 @@ void tracks(){
                     log.writefln("%s,%s,%s%s,%.2f,%s,%s,%s",name,frame,engine,fused?"":"_host",us,pts.length,good,hits);
                     log.flush();enforce(hits>0);
                 }
-            }
+            }}
         }
     }
 }
-void main(){spectrum();tracks();video();}
+void main(string[] args){
+    spectrum();
+    if(args.length==1){tracks();video();}
+}

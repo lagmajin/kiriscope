@@ -36,7 +36,7 @@ struct ColorCube {
 }
 
 /// The caller specifies the destination encoding. Both Lab modes use D65.
-enum CubeMetric { rgb, labSRGB, labDisplayP3 }
+enum CubeMetric { rgb, labSRGB, labDisplayP3, de00SRGB, de00DisplayP3 }
 
 private double[3] lab(const(float)[] rgb,CubeMetric metric){
     import std.math : cbrt,pow;
@@ -48,7 +48,7 @@ private double[3] lab(const(float)[] rgb,CubeMetric metric){
     }
     double r=decode(rgb[0]),g=decode(rgb[1]),b=decode(rgb[2]);
     double x,y,z;
-    if(metric==CubeMetric.labDisplayP3){
+    if(metric==CubeMetric.labDisplayP3 || metric==CubeMetric.de00DisplayP3){
         x=.486570949*r+.265667693*g+.198217285*b;
         y=.228974564*r+.691738522*g+.079286914*b;
         z=.045113382*g+1.043944369*b;
@@ -69,6 +69,57 @@ double deltaE76(const(float)[] a,const(float)[] b,CubeMetric metric){
     double sum=0;
     foreach(i;0..3)sum+=(x[i]-y[i])*(x[i]-y[i]);
     return sqrt(sum);
+}
+
+/// CIEDE2000 on Lab triples, kL=kC=kH=1. Hue angles in degrees.
+double deltaE2000Lab(double[3] x,double[3] y){
+    import std.math : PI,atan2,cos,sin,sqrt,abs,exp;
+    enum rad=PI/180.0;
+    static double ratio(double c){
+        double v=(c/25)^^7;
+        return sqrt(v/(1+v));
+    }
+    static double hue(double a,double b){
+        if(a==0 && b==0)return 0;
+        double h=atan2(b,a)/rad;
+        return h<0?h+360:h;
+    }
+    double c1=sqrt(x[1]^^2+x[2]^^2),c2=sqrt(y[1]^^2+y[2]^^2);
+    double scale=1+.5*(1-ratio((c1+c2)/2));
+    double a=x[1]*scale,b=y[1]*scale;
+    c1=sqrt(a*a+x[2]^^2);c2=sqrt(b*b+y[2]^^2);
+    double h1=hue(a,x[2]),h2=hue(b,y[2]),dh=h2-h1,h=h1+h2;
+    if(c1*c2==0)dh=0;
+    else{
+        if(abs(dh)>180){
+            dh+=dh>0?-360:360;
+            h+=h<360?360:-360;
+        }
+        h/=2;
+    }
+    double l=(x[0]+y[0])/2-50,c=(c1+c2)/2;
+    double t=1-.17*cos((h-30)*rad)+.24*cos(2*h*rad)+.32*cos((3*h+6)*rad)-.20*cos((4*h-63)*rad);
+    double dl=(y[0]-x[0])/(1+.015*l*l/sqrt(20+l*l));
+    double dc=(c2-c1)/(1+.045*c);
+    double dH=2*sqrt(c1*c2)*sin(dh*rad/2)/(1+.015*c*t);
+    double rt=-2*ratio(c)*sin(60*rad*exp(-((h-275)/25)^^2));
+    return sqrt(dl*dl+dc*dc+dH*dH+rt*dc*dH);
+}
+
+double perceptualError(const(float)[] a,const(float)[] b,CubeMetric metric){
+    if(metric!=CubeMetric.de00SRGB && metric!=CubeMetric.de00DisplayP3)
+        return deltaE76(a,b,metric);
+    enforce(a.length==3 && b.length==3);
+    return deltaE2000Lab(lab(a,metric),lab(b,metric));
+}
+
+unittest{
+    import std.math : abs;
+    // Sharma, Wu and Dalal, supplementary test pairs.
+    assert(abs(deltaE2000Lab([50.,2.6772,-79.7751],[50.,0.,-82.7485])-2.0425)<.00005);
+    assert(abs(deltaE2000Lab([50.,0.,0.],[50.,-1.,2.])-2.3669)<.00005);
+    assert(abs(deltaE2000Lab([50.,2.49,-.001],[50.,-2.49,.0011])-7.2195)<.00005);
+    assert(deltaE2000Lab([50.,0.,0.],[50.,0.,0.])==0);
 }
 
 struct CubeChoice {
@@ -115,7 +166,7 @@ private void evaluateCube(const ref ColorCube c,const(float)[] probes,
             }
         }
         if(metric!=CubeMetric.rgb){
-            auto diff=deltaE76(predicted[],truth[p..p+3],metric);
+            auto diff=perceptualError(predicted[],truth[p..p+3],metric);
             total+=diff;peak=max(peak,diff);
         }
     }

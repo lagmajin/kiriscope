@@ -86,7 +86,7 @@ void blur(cudaStream_t stream,Job& j,Byte *data) {
   horizontal<C><<<grid,dim3(32,8),0,stream>>>(data,tmp,j.w,j.h,weights,j.radius,
                                               j.lut,j.mapped,j.straight);
   check(cudaGetLastError());
-  auto history=j.op==5?reinterpret_cast<Byte*>(j.history->ptr):nullptr;
+  auto history=j.op>=5?reinterpret_cast<Byte*>(j.history->ptr):nullptr;
   vertical<C><<<grid,dim3(32,8),0,stream>>>(tmp,data,j.w,j.h,weights,j.radius,j.straight,
                                             history,j.blend);
   check(cudaGetLastError());
@@ -109,9 +109,10 @@ void run(cudaStream_t stream,Job& j) {
     if(j.c==4) grade<4><<<(n+255)/256,256,0,stream>>>(data,n,j.lut);
     else grade<3><<<(n+255)/256,256,0,stream>>>(data,n,j.lut);
     check(cudaGetLastError());
-  } else if(j.op==3 || j.op==5) {
+  } else if(j.op==3 || j.op==5 || j.op==6) {
     if(j.c==4) blur<4>(stream,j,data);
     else blur<3>(stream,j,data);
+    if(j.op==6)check(cudaMemcpyAsync(j.host,data,size_t(n)*j.c,cudaMemcpyDeviceToHost,stream));
   } else if(j.op==4) {
     auto prev=reinterpret_cast<Byte*>(j.history->ptr);
     if (j.c==4) temporal<4><<<(n+255)/256,256,0,stream>>>(data,prev,n,j.blend,j.lut,j.mapped);
