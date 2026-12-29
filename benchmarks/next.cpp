@@ -23,7 +23,20 @@ extern "C" __declspec(dllexport) double compareNext(int op,int w,int h,int frame
         case 2: dilate(src,output,kernel,{-1,-1},1,BORDER_REPLICATE);break;
         case 3: erode(src,output,kernel,{-1,-1},1,BORDER_REPLICATE);break;
         case 4: dft(plane,output,DFT_COMPLEX_OUTPUT);break;
-        case 5: dct(plane,output);break;
+        case 5:
+            if((w|h)&1){
+                // Independent orthonormal reference for odd lengths.
+                auto basis=[](int n){
+                    Mat a(n,n,CV_64F);
+                    for(int k=0;k<n;k++)for(int j=0;j<n;j++)
+                        a.at<double>(k,j)=std::sqrt((k?2.:1.)/n)*std::cos(CV_PI*(j+.5)*k/n);
+                    return a;
+                };
+                Mat a=basis(h),b=basis(w);
+                start=Clock::now();
+                output=a*plane*b.t();
+            }else dct(plane,output);
+            break;
         case 6:{
             std::vector<KeyPoint> a,b;
             Mat da,db;
@@ -45,19 +58,23 @@ extern "C" __declspec(dllexport) double compareNext(int op,int w,int h,int frame
             }
             return us;
         }
-        case 7:
+        case 10:blur(src,output,{7,7},{-1,-1},BORDER_REPLICATE);break;
+        case 11:threshold(src,output,127,255,THRESH_BINARY);break;
+        case 7:case 8:case 9:{
+            int c=op==7?1:op-5;
             for(int i=0;i<frames;i++){
-                Mat frame(h,w,CV_8U,data+i*w*h);
+                Mat frame(h,w,CV_MAKETYPE(CV_8U,c),data+i*w*h*c);
                 GaussianBlur(frame,temp,{7,7},1,1,BORDER_REPLICATE);
                 if(i==0)temp.copyTo(output);
                 else addWeighted(output,0.25,temp,0.75,0,output);
-                output.copyTo(Mat(h,w,CV_8U,data+(i+frames)*w*h));
+                output.copyTo(Mat(h,w,frame.type(),data+(i+frames)*w*h*c));
             }
             break;
+        }
         default:return -1;
         }
         double us=std::chrono::duration<double,std::micro>(Clock::now()-start).count();
-        if(op!=7){
+        if(op<7 || op>9){
             Mat out64(output.size(),CV_MAKETYPE(CV_64F,output.channels()),result);
             output.convertTo(out64,CV_64F);
         }

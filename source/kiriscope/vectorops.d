@@ -55,6 +55,8 @@ private Axis coord(int i,int from,int to){
 final class VectorFilters {
     private bool simd;
     private double[] a,b;
+    private int[] accum;
+    private int oldW,oldSrc;
     private Axis[] cols;
     private Mat8 tmp,backup;
     private ubyte[] padded;
@@ -77,7 +79,10 @@ final class VectorFilters {
         if(a.length<n)a.length=n;
         if(b.length<n)b.length=n;
         if(cols.length<w)cols.length=w;
-        foreach(x;0..w)cols[x]=coord(x,src.width,w);
+        if(oldW!=w || oldSrc!=src.width){
+            foreach(x;0..w)cols[x]=coord(x,src.width,w);
+            oldW=w;oldSrc=src.width;
+        }
         int last=-1;
         foreach(y;0..h){
             auto v=coord(y,src.height,h);
@@ -93,9 +98,65 @@ final class VectorFilters {
         }
     }
     private void horizontal(const(ubyte)[] row,double[] line,int w,int c){
+        if(c==1){
+            foreach(x;0..w){
+                auto u=cols[x];
+                line[x]=(1-u.t)*row[u.l]+u.t*row[u.h];
+            }
+            return;
+        }
         foreach(x;0..w){
             auto u=cols[x];
             foreach(k;0..c)line[x*c+k]=(1-u.t)*row[u.l*c+k]+u.t*row[u.h*c+k];
+        }
+    }
+
+    // Five-point stencils include the Laplacian and its high-boost variants.
+    private void cross3(const Mat8 src,ref Mat8 dst,const(double)[] k){
+        int c=src.channels,n=src.width*c;
+        int up=cast(int)k[1],left=cast(int)k[3],middle=cast(int)k[4],
+            right=cast(int)k[5],down=cast(int)k[7];
+        foreach(y;0..src.height){
+            auto a=src.row(borderIndex(y-1,src.height,Border.reflect101));
+            auto b=src.row(y);
+            auto d=src.row(borderIndex(y+1,src.height,Border.reflect101));
+            auto row=dst.row(y);
+            foreach(i;c..n-c){
+                int v=up*a[i]+left*b[i-c]+middle*b[i]+right*b[i+c]+down*d[i];
+                row[i]=cast(ubyte)(v<0?0:v>255?255:v);
+            }
+            foreach(i;0..c){
+                int j=n-c+i;
+                int u=up*a[i]+(left+right)*b[i+c]+middle*b[i]+down*d[i];
+                int v=up*a[j]+(left+right)*b[j-c]+middle*b[j]+down*d[j];
+                row[i]=cast(ubyte)min(255,max(0,u));
+                row[j]=cast(ubyte)min(255,max(0,v));
+            }
+        }
+    }
+
+    // Integer coefficients with a proven bound on every partial sum.
+    private void integralFilter(const Mat8 src,ref Mat8 dst,const(double)[] kernel,int kw,int kh){
+        int c=src.channels,n=src.width*c,pad=(kw/2)*c;
+        if(accum.length<n)accum.length=n;
+        if(padded.length<n+2*pad)padded.length=n+2*pad;
+        foreach(y;0..src.height){
+            accum[0..n]=0;
+            foreach(j;0..kh){
+                auto row=src.row(borderIndex(long(y)+j-kh/2,src.height,Border.reflect101));
+                padded[pad..pad+n]=row[];
+                foreach(x;0..kw/2)foreach(k;0..c){
+                    padded[x*c+k]=row[borderIndex(x-kw/2,src.width,Border.reflect101)*c+k];
+                    padded[n+pad+x*c+k]=row[borderIndex(src.width+x,src.width,Border.reflect101)*c+k];
+                }
+                foreach(x;0..kw){
+                    int t=cast(int)kernel[j*kw+x];
+                    if(!t)continue;
+                    auto input=padded[x*c..x*c+n];
+                    foreach(i;0..n)accum[i]+=t*input[i];
+                }
+            }
+            foreach(i,ref p;dst.row(y))p=cast(ubyte)min(255,max(0,accum[i]));
         }
     }
 
@@ -121,6 +182,17 @@ final class VectorFilters {
         enforce(kw-1<=(int.max-n)/c);
         dst.create(w,src.height,c);
         if(a.length<n)a.length=n;
+        import std.math : abs;
+        double bound=0;
+        foreach(v;kernel){
+            bound+=abs(v);
+            if(bound>int.max/255 || v!=cast(int)v){bound=-1;break;}
+        }
+        if(bound>=0 && kw==3 && kh==3 && w>=2 &&
+           !kernel[0] && !kernel[2] && !kernel[6] && !kernel[8]){
+            cross3(src,dst,kernel);return;
+        }
+        if(bound>=0){integralFilter(src,dst,kernel,kw,kh);return;}
         int len=n+(kw-1)*c;
         if(b.length<len)b.length=len;
         foreach(y;0..src.height){
@@ -206,5 +278,22 @@ unittest {
         one.pixels[]=213;
         f.morphInto(one,one,4,true);
         assert(one.pixels[0]==213);
+    }
+}
+
+unittest {
+    import kiriscope.imgproc : filter2D;
+    auto f=new VectorFilters();
+    Mat8 dst;
+    foreach(w;[1,2,7,61])foreach(c;1..5){
+        auto src=Mat8(w,3,c);
+        foreach(i,ref p;src.pixels)p=cast(ubyte)(i*73);
+        foreach(k;[[0.,-3.,0.,1.,2.,4.,0.,-2.,0.],
+                   [1.,0.,1.,-2.,0.,-2.,1.,0.,1.],
+                   [0.,0.5,0.,0.,0.5,0.,0.,0.,0.],
+                   [1e7,0.,0.,0.,-1e7,0.,0.,0.,0.]]){
+            f.filterInto(src,dst,k,3);
+            assert(dst.pixels==filter2D!ubyte(src,k,3).pixels);
+        }
     }
 }

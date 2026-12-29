@@ -18,6 +18,8 @@ public import kiriscope.layers;
 public import kiriscope.studio;
 public import kiriscope.studiofx;
 public import kiriscope.stream;
+public import kiriscope.dispatch;
+public import kiriscope.colorstream;
 public import kiriscope.plane;
 
 import std.algorithm : min, max, clamp;

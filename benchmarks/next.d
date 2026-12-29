@@ -29,8 +29,11 @@ void main(){
     auto devices=[DeviceLibrary(Backend.cuda,"build/kiri_cuda.dll"),
                   DeviceLibrary(Backend.vulkan,"build/kiri_vk.dll"),
                   DeviceLibrary(Backend.directX12,"build/kiri_dx12.dll")];
-    foreach(op;0..8){
+    foreach(index;0..12){
+        int op=index<8?index:index%2?5:4;
         int w=op==4 || op==5?256:640,h=w==256?256:360;
+        if(index==8 || index==9){w=320;h=180;}
+        if(index>=10){w=257;h=127;}
         int n=w*h,frames=op==7?12:2;
         auto data=new ubyte[2*n*frames];
         uint seed=37;
@@ -130,9 +133,98 @@ void main(){
             foreach(j,v;frame.pixels)enforce(abs(int(v)-base[j])<=1);
         }
         log.writefln("%s,%s,%s,%s,%.2f,%.2f,%.2f,%.9g,%.9g,%s,%s,%s,%s",
-            names[op],w,h,op==7?frames:op==6?2:1,scalar,us,cv,err,count?total/count:0,
+            index==11?"dct_matrix_reference":names[op],w,h,op==7?frames:op==6?2:1,scalar,us,cv,err,count?total/count:0,
             matches,correct,stats[2],stats[3]);
         log.flush();
         enforce(err<=[1.,0,0,0,1e-8,1e-8,0,3][op],names[op]);
+    }
+    extended(devices);
+}
+
+void extended(DeviceLibrary[] devices){
+    auto log=File("build/extended.csv","w");
+    log.writeln("operation,width,height,channels,frames,backend,cpu_us,cuda_us,vulkan_us,dx12_us,kiri_us,async_us,cv1_us,max_abs,mae");
+    enum w=640,h=360,n=w*h;
+    int[6] stats;
+    auto refData=new double[n];
+    auto plane=new double[n];
+    foreach(c;[1,3,4]){
+        int frames=c==1?2:12;
+        auto data=new ubyte[n*c*frames*2];
+        uint seed=37;
+        foreach(ref p;data[0..n*c*frames]){
+            seed=1664525*seed+1013904223;p=cast(ubyte)(seed>>24);
+        }
+        auto inputs=new Mat8[frames],outputs=new Mat8[frames];
+        foreach(i,ref src;inputs)src=Mat8.wrap(data[i*n*c..(i+1)*n*c],w,h,c);
+        double oracle(int op){
+            return median({
+                auto t=compareNext(op,w,h,frames,data.ptr,plane.ptr,refData.ptr,stats.ptr);
+                enforce(t>=0);return t;
+            });
+        }
+        double[4] trials;
+        void record(string name,Backend chosen,const(Trial)[] results,double us,double asyncUs,
+                    double cv,double err,double mae){
+            trials[]=0;
+            foreach(t;results){
+                if(t.failure.length)writeln(name," ",t.backend," ",t.failure);
+                else trials[t.backend]=t.nanoseconds/1000.;
+                writeln(name," ",t.backend," error ",t.maxError);
+            }
+            log.writefln("%s,%s,%s,%s,%s,%s,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%s,%.6f",
+                name,w,h,c,c==1?1:frames,chosen,trials[0],trials[3],trials[1],trials[2],us,asyncUs,cv,err,mae);
+            log.flush();
+        }
+        if(c==1){
+            auto f=new AutoFilter("build/kiri_filters.dll",1);
+            scope(exit)f.close();
+            double[] kernel=[0,-1,0,-1,5,-1,0,-1,0];
+            Mat8 dst;
+            foreach(i,op;[0,1,2,3,10,11]){
+                auto cv=oracle(op);
+                auto kind=cast(FilterKind)i;
+                auto us=timed({
+                    f.process(inputs[0],dst,kind,op==11?127:op==10?3:2,w/2+1,h/2+1,
+                              i==1?kernel:null,i==1?3:0);
+                });
+                double err=0,total=0;
+                foreach(j,v;dst.pixels){
+                    auto diff=abs(v-refData[j]);err=max(err,diff);total+=diff;
+                }
+                record(["resize","filter","dilate","erode","box","threshold"][i],
+                    f.backend,f.trials,us,0,cv,err,total/dst.pixels.length);
+                enforce(err<=(op==0?1:0));
+            }
+        }else{
+            auto cv=oracle(c+5);
+            auto sync=new ColorVideo(devices,64,1);
+            scope(exit)sync.close();
+            auto us=timed({
+                foreach(i,src;inputs)sync.push(src,outputs[i],i==0);
+            });
+            auto pipe=new AsyncColorVideo(devices,3,64,1);
+            scope(exit)pipe.close();
+            auto queued=new Mat8[frames];
+            auto asyncUs=timed({
+                int next;
+                foreach(i,src;inputs){
+                    if(!pipe.submit(src,i==0)){
+                        enforce(pipe.receive(queued[next++]));
+                        enforce(pipe.submit(src,i==0));
+                    }
+                }
+                while(next<frames)enforce(pipe.receive(queued[next++]));
+            });
+            foreach(i,result;[outputs,queued]){
+                double err=0,total=0;
+                foreach(j,frame;result)foreach(k,v;frame.pixels){
+                    auto diff=abs(int(v)-data[(frames+j)*n*c+k]);err=max(err,diff);total+=diff;
+                }
+                record(i?"queued":"color",i?pipe.backend:sync.backend,i?pipe.trials:sync.trials,
+                       us,asyncUs,cv,err,total/(n*c*frames));
+                enforce(err<=3);
+            }
+        }
     }
 }

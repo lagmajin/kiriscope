@@ -22,22 +22,27 @@ private enum dx=[0,1,2,3,3,3,2,1,0,-1,-2,-3,-3,-3,-2,-1];
 private enum dy=[-3,-3,-2,-1,0,1,2,3,3,3,2,1,0,-1,-2,-3];
 
 private int fast9(const Mat8 src,int x,int y,int threshold){
-    int center=src.row(y)[x];
+    return arc(src.row(y).ptr+x,src.stride,threshold);
+}
+
+private int arc(const(ubyte)* ptr,size_t pitch,int threshold){
+    int center=*ptr;
+    auto step=cast(ptrdiff_t)pitch;
     // A contiguous arc of 9 must cover at least two cardinal samples.
     int hi,lo;
-    foreach(i;[0,4,8,12]){
-        int d=src.row(y+dy[i])[x+dx[i]]-center;
+    static foreach(i;[0,4,8,12]){{
+        int d=ptr[step*dy[i]+dx[i]]-center;
         hi+=d>threshold;lo+=d< -threshold;
-    }
+    }}
     if(hi<2 && lo<2)return 0;
     int[24] delta=void;
     uint bright,dark;
-    foreach(i;0..16){
-        int d=src.row(y+dy[i])[x+dx[i]]-center;
+    static foreach(i;0..16){{
+        int d=ptr[step*dy[i]+dx[i]]-center;
         delta[i]=d;
         bright|=uint(d>threshold)<<i;
         dark|=uint(d< -threshold)<<i;
-    }
+    }}
     // Duplicate the circle and retain starts of runs of 2, 4, 8 and 9.
     static uint starts(uint mask){
         mask|=mask<<16;
@@ -115,8 +120,11 @@ OrbPoint[] detectOrb(Mat8 src,int limit=500,int levels=4,int threshold=20){
         Mat8 image=src;
         if(level){image=Mat8.init;resizer.resizeInto(src,image,w,h);}
         auto scores=new ubyte[size_t(w)*h];
-        foreach(y;16..h-16)foreach(x;16..w-16)
-            scores[size_t(y)*w+x]=cast(ubyte)fast9(image,x,y,threshold);
+        foreach(y;16..h-16){
+            auto row=image.row(y);
+            foreach(x;16..w-16)
+                scores[size_t(y)*w+x]=cast(ubyte)arc(row.ptr+x,image.stride,threshold);
+        }
         OrbPoint[] candidates;
         foreach(y;16..h-16)foreach(x;16..w-16){
             auto index=size_t(y)*w+x;
@@ -130,7 +138,10 @@ OrbPoint[] detectOrb(Mat8 src,int limit=500,int levels=4,int threshold=20){
             if(peak)candidates~=OrbPoint(x,y,0,level,s);
         }
         sort!"a.score>b.score"(candidates);
-        auto quota=(limit-result.length+levels-level-1)/(levels-level);
+        // Geometric allocation favors native-resolution corners.
+        double sum=1,weight=1;
+        foreach(i;level+1..levels){weight/=1.5;sum+=weight;}
+        auto quota=cast(size_t)round((limit-result.length)/sum);
         Mat8 smooth;
         cpu.gaussianInto(image,smooth,3,2);
         foreach(ref p;candidates[0..min(quota,$)]){
@@ -156,7 +167,7 @@ BinaryMatch[] matchOrb(const(OrbPoint)[] a,const(OrbPoint)[] b,bool mutual=true,
         size_t idx;
         foreach(j,ref q;b){
             int d;
-            foreach(k;0..4)d+=popcnt(p.bits[k]^q.bits[k]);
+            static foreach(k;0..4)d+=popcnt(p.bits[k]^q.bits[k]);
             if(d<dist){idx=j;dist=d;}
             if(mutual && d<best[j]){back[j]=i;best[j]=d;}
         }
