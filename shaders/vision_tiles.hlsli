@@ -7,6 +7,10 @@ groupshared float2 fftTile[2048];
 float2 multiplyPhase(float2 z,float2 t){
     return float2(z.x*t.x-z.y*t.y,z.x*t.y+z.y*t.x);
 }
+// A 4-way store can scatter adjacent lanes over the low bank bits.
+uint firstIndex(uint i,bool scatter){
+    return scatter ? i ^ ((i>>4)&3) : i;
+}
 // UHD row and transposed column transforms have constant radix schedules.
 void radixStage(uint row,uint lane,uint len,uint bank,uint span,uint r,bool inv,bool directStore){
     uint groupSize=r*span;
@@ -16,9 +20,10 @@ void radixStage(uint row,uint lane,uint len,uint bank,uint span,uint r,bool inv,
             float2 t;
             sincos((inv?1.57079632679:-1.57079632679)*float(j)/span,t.y,t.x);
             float2 u=multiplyPhase(t,t);
-            float2 a=fftTile[bank+k],b=multiplyPhase(fftTile[bank+k+len/4],t);
-            float2 c=multiplyPhase(fftTile[bank+k+len/2],u);
-            float2 d=multiplyPhase(fftTile[bank+k+3*(len/4)],multiplyPhase(t,u));
+            bool scatter=span==4 && (level&0x02000000u) && (level&0x04000000u) && (level&0x10000000u) && !(level&1);
+            float2 a=fftTile[bank+firstIndex(k,scatter)],b=multiplyPhase(fftTile[bank+firstIndex(k+len/4,scatter)],t);
+            float2 c=multiplyPhase(fftTile[bank+firstIndex(k+len/2,scatter)],u);
+            float2 d=multiplyPhase(fftTile[bank+firstIndex(k+3*(len/4),scatter)],multiplyPhase(t,u));
             float2 odd=b-d,rot=(inv?1.0:-1.0)*float2(-odd.y,odd.x);
             fftTile[1024-bank+idx]=(a+c)+(b+d);
             fftTile[1024-bank+idx+span]=(a-c)+rot;
@@ -84,10 +89,11 @@ void tiledSpectrum(uint row,uint lane){
             float2 a=readZ(start),b=readZ(start+stepSize);
             float2 c=readZ(start+2*stepSize),d=readZ(start+3*stepSize);
             float2 odd=b-d,rot=(inv?1.0:-1.0)*float2(-odd.y,odd.x);
-            fftTile[4*lane]=(a+c)+(b+d);
-            fftTile[4*lane+1]=(a-c)+rot;
-            fftTile[4*lane+2]=(a+c)-(b+d);
-            fftTile[4*lane+3]=(a-c)-rot;
+            bool scatter=(level&0x02000000u) && (level&0x04000000u);
+            fftTile[firstIndex(4*lane,scatter)]=(a+c)+(b+d);
+            fftTile[firstIndex(4*lane+1,scatter)]=(a-c)+rot;
+            fftTile[firstIndex(4*lane+2,scatter)]=(a+c)-(b+d);
+            fftTile[firstIndex(4*lane+3,scatter)]=(a-c)-rot;
         }
     }else for(uint k=lane;k<len;k+=256)fftTile[k]=readZ(column?(k*parts+part)*w+row:row*w+k*parts+part);
     GroupMemoryBarrierWithGroupSync();

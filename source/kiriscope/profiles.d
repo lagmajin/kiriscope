@@ -426,6 +426,8 @@ final class ColorProfiles {
     /// Never return a partially transformed cube. Adaptive grids use CPU scoring here.
     bool sparseScreen=true;
     bool reuseProbes=true;
+    /// Share one Windows ICM transform for the reference colors and first cube.
+    bool batchFirst=true;
     private void screen(ref ColorCube c,const(float)[] probes,string src,string dst,RenderingIntent intent){
         auto seen=reuseProbes?new bool[c.rgb.length/3]:null;
         auto offsets=new int[probes.length/3*4];
@@ -463,12 +465,27 @@ final class ColorProfiles {
             v=i<probes.length/2?x:x*x;
         }
         foreach(i;0..8)foreach(j;0..3)probes[3*i+j]=(i>>j)&1;
-        auto truth=probes.dup;
-        icc(truth,src,dst,intent);
         enforce(sampleRGB.length%3==0 && sampleRGB.length<=int.max);
         foreach(x;sampleRGB)enforce(x>=0 && x<=1);
-        auto sampleTruth=sampleRGB.dup;
-        if(sampleTruth.length)icc(sampleTruth,src,dst,intent);
+        float[] truth,sampleTruth;
+        ColorCube first;
+        if(batchFirst && sampleRGB.length<=3*65536 &&
+           (metric==CubeMetric.de00SRGB || metric==CubeMetric.de00DisplayP3)){
+            first=ColorCube.identity(17);
+            auto batch=new float[probes.length+sampleRGB.length+first.rgb.length];
+            size_t split=probes.length+sampleRGB.length;
+            truth=batch[0..probes.length];
+            sampleTruth=batch[probes.length..split];
+            truth[]=probes[];sampleTruth[]=sampleRGB[];
+            batch[split..$]=first.rgb[];
+            icc(batch,src,dst,intent);
+            first.rgb[]=batch[split..$];
+        }else{
+            truth=probes.dup;
+            icc(truth,src,dst,intent);
+            sampleTruth=sampleRGB.dup;
+            if(sampleTruth.length)icc(sampleTruth,src,dst,intent);
+        }
         CubeChoice result;
         float[] axes;
         foreach(edge;[17,33,49,65,81,97,129]){
@@ -496,7 +513,8 @@ final class ColorProfiles {
                     }
                     if(result.meanError>meanLimit || result.peakError>peakLimit)continue;
                 }
-                if(adaptive)c=adaptiveGrid(src,dst,n,intent,true,axes);
+                if(!adaptive && n==17 && first.rgb.length)c=first;
+                else if(adaptive)c=adaptiveGrid(src,dst,n,intent,true,axes);
                 else{
                     c=ColorCube.identity(n);
                     icc(c.rgb,src,dst,intent);

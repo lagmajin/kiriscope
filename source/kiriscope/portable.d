@@ -29,6 +29,7 @@ final class PortableVision {
     bool fuseFirstStage=true;
     bool directFinalFive=true;
     bool optimizeUHD=true;
+    bool scatterRows=true,scatterColumns=true;
     bool fixedRows=true,fixedColumns=true;
     bool parallelSelection=true;
     bool transposeColumns=true;
@@ -75,6 +76,7 @@ final class PortableVision {
                 int tw=flip?h:w,th=flip?w:h;
                 uint schedule=optimizeUHD && w==3840 && h==2160 && directFinalFive && groupedRadices &&
                     (axis?fixedColumns:fixedRows)?0x04000000u:0;
+                if(schedule && (axis?scatterColumns:scatterRows))schedule|=0x02000000u;
                 steps~=Step(38,tw,th,schedule|pairedFlag|cast(uint)(((parts-1)<<2)|flags));
                 steps~=Step(flip?(tripleTranspose && parts==3?55:41):(groupedRadices && !axis && parts==4?53:22),tw,th,cast(uint)(((n/parts)<<18)|(parts<<2)|flags));
                 continue;

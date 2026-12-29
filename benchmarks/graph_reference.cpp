@@ -85,6 +85,14 @@ API void* seqOpen(){
 }
 API void seqClose(RefSequence* r){delete r;}
 // op 0 initializes, 1 advances, 2 tries mutual anchor matches, 3 reseeds.
+API int seqSeed(RefSequence* r,int w,int h,uchar* data,float* xy,int count){
+    try{
+        r->prev.upload(cv::Mat(h,w,CV_8U,data));
+        r->points=cv::Mat(1,count,CV_32FC2,xy).clone();
+        r->xy.upload(r->points);
+        return r->n=count;
+    }FAIL
+}
 API int seqStep(RefSequence* r,int op,int w,int h,uchar* data,float* out){
     try{
         if(op==0){

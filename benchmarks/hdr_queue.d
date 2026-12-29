@@ -24,14 +24,16 @@ void main(string[] args){
             bool have=b.next(f);
             auto after=t.peek;nextUs+=(after-before).total!"usecs";
             while(pending && (!have || pending==3)){
-                if(mode==3)file.rawWrite(b.collectEncode());
-                else b.writeEncode(file);
+                if(mode==3)b.writeEncode(file);else b.waitWritten();
                 --pending;
             }
             collectUs+=(t.peek-after).total!"usecs";
             if(!have)break;
-            if(!times.length)b.beginEncode(args[2].to!int,args[3].to!int,18,3,fast && mode!=3);
-            if(mode==0 || mode==3)b.queueEncode();
+            if(!times.length){
+                b.beginEncode(args[2].to!int,args[3].to!int,18,3,fast && mode!=3);
+                if(mode!=3)b.directOutput(file);
+            }
+            if(mode==0 || mode==3)b.queueEncode(mode==0);
             else b.queueSourceP010(mode==1?null:&copyP010Ref);
             pending++;
             times~=(t.peek-before).total!"usecs"/1000.;

@@ -366,9 +366,20 @@ unittest{
 final class PatchMemory {
     private struct Seed {
         size_t id;
-        int x,y;
+        int x,y,x0,y0;
         ubyte[49] patch;
+        int[121] context,recent;
+        int variance,recentVariance;
     }
+    /// Check a second, wider patch to reject locally similar distractors.
+    bool contextCheck;
+    double minCorrelation=.72;
+    /// Vote for a shared translation within the initial neighbourhood.
+    bool jointMotion;
+    /// Keep the initial template alongside the last strongly supported view.
+    bool adaptContext;
+    /// Also test a 2/3-scale version of the reference footprint.
+    bool compactContext;
     private Seed[] seeds;
     private bool[] used,eligible;
     private bool[4096] likely;
@@ -397,8 +408,17 @@ final class PatchMemory {
         foreach(i,p;points){
             int x=cast(int)round(p.x),y=cast(int)round(p.y);
             if(x<6 || y<6 || x>=w-6 || y>=h-6 || !mask.row(y)[x])continue;
-            Seed s;s.id=i;s.x=x;s.y=y;
+            Seed s;s.id=i;s.x=s.x0=x;s.y=s.y0=y;
             foreach(j;0..7)foreach(k;0..7)s.patch[7*j+k]=first.row(y+j-3)[x+k-3];
+            import std.algorithm : clamp;
+            int sum,energy;
+            foreach(j;0..11)foreach(k;0..11){
+                int v=first.row(clamp(y+3*j-15,0,h-1))[clamp(x+3*k-15,0,w-1)];
+                s.context[j*11+k]=v;sum+=v;energy+=v*v;
+            }
+            s.variance=121*energy-sum*sum;
+            foreach(ref value;s.context)value=value*121-sum;
+            s.recent=s.context;s.recentVariance=s.variance;
             seeds~=s;
         }
     }
@@ -409,6 +429,23 @@ final class PatchMemory {
         if(color)enforce(rgb.length==w*h*3);
         if(color)foreach(i,ref keep;eligible)keep=likely[bin(rgb,cast(int)i)];
         used[]=false;
+        static double score(const ref Seed seed,const(ubyte)[] pixels,int width,int x,int y,bool adapt=false,int stride=3){
+            import std.math : sqrt;
+            int sum,energy,dot,newDot;
+            foreach(j;0..11){
+                auto offset=(y+stride*(j-5))*width+x-5*stride;
+                foreach(k;0..11){
+                    int v=pixels[offset+k*stride];
+                    sum+=v;energy+=v*v;dot+=v*seed.context[j*11+k];
+                    if(adapt)newDot+=v*seed.recent[j*11+k];
+                }
+            }
+            int variance=121*energy-sum*sum;
+            if(variance<=0 || seed.variance<=0)return -1;
+            double base=dot/sqrt(double(variance)*seed.variance);
+            if(!adapt || !seed.recentVariance)return base;
+            return max(base,.35*base+.65*newDot/sqrt(double(variance)*seed.recentVariance));
+        }
         foreach(ref s;seeds){
             int bx=s.x,by=s.y,best=49*limit;
             void search(int cx,int cy,int radius,int step){
@@ -427,10 +464,67 @@ final class PatchMemory {
                     }
                 }
             }
-            search(s.x,s.y,40,2);
-            search(bx,by,2,1);
-            auto ok=best<49*limit;
-            if(ok && color){
+            bool ok;
+            if(contextCheck){
+                int bestStride=3;
+                double peak=-2,confidence=-1;
+                void scan(int cx,int cy,int radius,int step){
+                    for(int y=cy-radius;y<=cy+radius;y+=step){
+                        if(y<15 || y>=h-15)continue;
+                        for(int x=cx-radius;x<=cx+radius;x+=step){
+                            if(x<15 || x>=w-15 || used[y*w+x])continue;
+                            if(color && !eligible[y*w+x])continue;
+                            auto corr=score(s,frame.pixels,w,x,y,adaptContext);
+                            int stride=3;
+                            if(compactContext){
+                                double reduced=score(s,frame.pixels,w,x,y,adaptContext,2)-.03;
+                                if(reduced>corr){corr=reduced;stride=2;}
+                            }
+                            auto merit=corr-(adaptContext?.009:.003)*(abs(x-s.x)+abs(y-s.y));
+                            if(jointMotion){
+                                double evidence=0;
+                                int neighbours;
+                                foreach(ref q;seeds){
+                                    if(q.id==s.id)continue;
+                                    int dx=q.x0-s.x0,dy=q.y0-s.y0;
+                                    if(dx*dx+dy*dy>48*48 || x+dx<15 || x+dx>=w-15 || y+dy<15 || y+dy>=h-15)continue;
+                                    evidence+=score(q,frame.pixels,w,x+dx,y+dy);
+                                    if(++neighbours==3)break;
+                                }
+                                if(neighbours){
+                                    corr=.5*corr+.5*evidence/neighbours;
+                                    merit=corr-.006*(abs(x-s.x)+abs(y-s.y));
+                                }
+                            }
+                            if(merit>peak){peak=merit;confidence=corr;bx=x;by=y;bestStride=stride;}
+                        }
+                    }
+                }
+                if(jointMotion || adaptContext)scan(s.x,s.y,24,2);
+                else scan(s.x,s.y,48,4);
+                scan(bx,by,3,1);
+                ok=confidence>=minCorrelation;
+                if(ok && color){
+                    int votes;
+                    foreach(j;-1..2)foreach(k;-1..2)votes+=eligible[(by+j*3)*w+bx+k*3];
+                    ok=votes>=7;
+                }
+                if(ok && adaptContext && bestStride==3 && confidence>.67 &&
+                   score(s,frame.pixels,w,bx,by)>.4){
+                    int sum,energy;
+                    foreach(j;0..11)foreach(k;0..11){
+                        int v=frame.pixels[(by+3*j-15)*w+bx+3*k-15];
+                        s.recent[11*j+k]=v;sum+=v;energy+=v*v;
+                    }
+                    foreach(ref v;s.recent)v=v*121-sum;
+                    s.recentVariance=121*energy-sum*sum;
+                }
+            }else{
+                search(s.x,s.y,40,2);
+                search(bx,by,2,1);
+                ok=best<49*limit;
+            }
+            if(ok && color && !contextCheck){
                 int votes;
                 foreach(j;-1..2)foreach(k;-1..2)votes+=eligible[(by+j*3)*w+bx+k*3];
                 ok=votes>=7;
@@ -458,4 +552,21 @@ unittest{
     assert(!flow[0].found && flow[1].found);
     bank.advance(a,flow,20,rgb);
     assert(flow[0].found && flow[0].position==seeds[0] && flow[1].position==Point(4,7));
+}
+
+unittest{
+    auto image=Mat8(80,80),next=Mat8(80,80),mask=Mat8(80,80);
+    mask.pixels[]=1;
+    next.pixels[]=0;
+    uint r=12345;
+    foreach(ref v;image.pixels){r=r*1664525+1013904223;v=cast(ubyte)(r>>24);}
+    auto bank=new PatchMemory(image,mask,[Point(32,32),Point(44,34)]);
+    bank.contextCheck=true;bank.adaptContext=true;bank.compactContext=true;
+    FlowResult[2] flow;
+    bank.advance(next,flow);
+    assert(!flow[0].found && !flow[1].found);
+    foreach(y;0..76)next.row(y+4)[4..80]=image.row(y)[0..76];
+    bank.advance(next,flow);
+    assert(flow[0].found && flow[0].position==Point(36,36));
+    assert(flow[1].found && flow[1].position==Point(48,38));
 }

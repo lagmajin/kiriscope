@@ -56,6 +56,7 @@ struct Hevc {
     std::condition_variable ready;
     std::exception_ptr failure;
     bool stopping=false;
+    HANDLE sink=nullptr;
     uint64_t sent=0,done=0,taken=0;
     int capacity=1;
     int width=0,height=0,transfer=0;
@@ -66,6 +67,7 @@ struct Hevc {
     std::future<void> pending;
     ~Hevc(){
         stop();
+        if(sink)CloseHandle(sink);
         for(auto& slot:slots)if(slot.packed){
             cudaEventSynchronize(slot.packed);
             cudaEventDestroy(slot.packed);
@@ -242,7 +244,13 @@ struct Hevc {
         NV_ENC_LOCK_BITSTREAM lock{};lock.version=NV_ENC_LOCK_BITSTREAM_VER;lock.outputBitstream=stream;
         ok(api.nvEncLockBitstream(session,&lock),"Wait for packet");
         auto data=(unsigned char*)lock.bitstreamBufferPtr;
-        try{slot.bytes.assign(data,data+lock.bitstreamSizeInBytes);}
+        try{
+            if(sink){
+                DWORD written=0;
+                require(WriteFile(sink,data,lock.bitstreamSizeInBytes,&written,nullptr) &&
+                        written==lock.bitstreamSizeInBytes,"HEVC output write failed");
+            }else slot.bytes.assign(data,data+lock.bitstreamSizeInBytes);
+        }
         catch(...){api.nvEncUnlockBitstream(session,stream);throw;}
         ok(api.nvEncUnlockBitstream(session,stream),"Unlock packet");
         ok(api.nvEncUnmapInputResource(session,mapped),"Unmap input");mapped=nullptr;
@@ -266,6 +274,21 @@ API void* kiri_hevc_open(Bridge* s,int num,int den,int qp,char* error){
         require(s && s->dx12,"Select DirectX 12 or encodeOnly");
         auto e=std::make_unique<Hevc>();e->init(s,num,den,qp);return e.release();
     }catch(const std::exception& e){snprintf(error,512,"%s",e.what());return nullptr;}
+}
+API int kiri_hevc_sink(Hevc* e,HANDLE output,char* error){
+    try{
+        require(!e->sink && !e->sent && !e->count && output && output!=INVALID_HANDLE_VALUE &&
+                GetFileType(output)==FILE_TYPE_DISK,"Expected a new disk output");
+        HANDLE duplicate=nullptr;
+        require(DuplicateHandle(GetCurrentProcess(),output,GetCurrentProcess(),&duplicate,
+                                0,FALSE,DUPLICATE_SAME_ACCESS),"Cannot duplicate HEVC output");
+        e->sink=duplicate;
+        return 0;
+    }catch(const std::exception& ex){snprintf(error,512,"%s",ex.what());return -1;}
+}
+API int kiri_hevc_ack(Hevc* e,char* error){
+    try{require(e->sink,"No output configured");e->collect();return 0;}
+    catch(const std::exception& ex){snprintf(error,512,"%s",ex.what());return -1;}
 }
 API int kiri_hevc_frame(Hevc* e,Bridge* s,const unsigned char** data,char* error){
     try{e->submit(s);*data=e->packet.data();return int(e->packet.size());}

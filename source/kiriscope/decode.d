@@ -127,6 +127,7 @@ final class NvBridge {
     private alias QueueFrame=extern(C) int function(void*,void*,char*);
     private alias CollectFrame=extern(C) int function(void*,const(ubyte)**,char*);
     private int pending,capacity;
+    private bool diskOutput;
     private void* encoder;
     private Submit submit;
     private Finish finish;
@@ -163,9 +164,28 @@ final class NvBridge {
             enforce(!plugin.symbol!Configure("kiri_hevc_buffers")(encoder,buffers,error.ptr),error.ptr.fromStringz.idup);
         }
     }
+    version(Windows){
+        /// Attach a fresh binary disk file before queuing. Do not use the file
+        /// concurrently. Acknowledge packets with waitWritten, then finishEncode.
+        void directOutput(ref std.stdio.File file){
+            enforce(encoder && !pending && !diskOutput && file.isOpen && file.tell()==0);
+            alias Attach=extern(C) int function(void*,void*,char*);
+            char[512] error;
+            enforce(!plugin.symbol!Attach("kiri_hevc_sink")(encoder,file.windowsHandle,error.ptr),
+                    error.ptr.fromStringz.idup);
+            diskOutput=true;
+        }
+        void waitWritten(){
+            enforce(encoder && diskOutput && pending);
+            alias Ack=extern(C) int function(void*,char*);
+            char[512] error;
+            enforce(!plugin.symbol!Ack("kiri_hevc_ack")(encoder,error.ptr),error.ptr.fromStringz.idup);
+            --pending;
+        }
+    }
     /// Return one owned HEVC Annex B packet for the current frame.
     ubyte[] encodeFrame(){
-        enforce(encoder && current.luma && !pending);
+        enforce(encoder && current.luma && !pending && !diskOutput);
         const(ubyte)* data;
         char[512] error;
         int n=submit(encoder,state,&data,error.ptr);
@@ -198,7 +218,7 @@ final class NvBridge {
         output.rawWrite(collectBorrowed());
     }
     private const(ubyte)[] collectBorrowed(){
-        enforce(encoder && pending);
+        enforce(encoder && pending && !diskOutput);
         const(ubyte)* data;
         char[512] error;
         int n=plugin.symbol!CollectFrame("kiri_hevc_collect")(encoder,&data,error.ptr);
@@ -210,7 +230,7 @@ final class NvBridge {
         enforce(!pending,"Collect the last HEVC packet first");
         if(!encoder)return;
         char[512] error;
-        scope(exit)encoder=null;
+        scope(exit){encoder=null;diskOutput=false;}
         enforce(!finish(encoder,error.ptr),error.ptr.fromStringz.idup);
     }
     this(string library,string file,NvTarget target=NvTarget.directX11){

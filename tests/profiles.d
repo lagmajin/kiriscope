@@ -73,6 +73,8 @@ void main(string[] args){
         auto fallback=new CudaCubeEvaluator("build/missing-evaluator.dll",true);
         scope(exit)fallback.close();
         enforce(fallback.fallbackReason.length);
+        auto small=File("build/small_icc.csv","w");
+        small.writeln("limit,trial,batch,ms,edge,adaptive");
         auto reuse=File("build/probe_reuse.csv","w");
         reuse.writeln("mean_limit,rep,reuse,ms,accepted,edge,mean,peak");
         auto comparisons=File("build/reject.csv","w");
@@ -114,6 +116,25 @@ void main(string[] args){
                     profiles.reuseProbes,ms,picked.accepted,picked.cube.edge,picked.meanError,picked.peakError);
             }
             profiles.reuseProbes=true;
+            if(pair[0]==.2){
+                foreach(limits;[[.2,2.],[1.,10.]]){
+                    auto gold=profiles.selectICC(args[1],args[3],limits[0],limits[1],17,
+                        RenderingIntent.relative,samples,metric,false);
+                    foreach(rep;0..13)foreach(order;0..2){
+                        profiles.batchFirst=(rep+order)%2!=0;
+                        auto timer=StopWatch(AutoStart.yes);
+                        auto result17=profiles.selectICC(args[1],args[3],limits[0],limits[1],17,
+                            RenderingIntent.relative,samples,metric,true,tuner);
+                        double ms=timer.peek.total!"usecs"/1000.;
+                        enforce(result17.accepted==gold.accepted && result17.cube.rgb==gold.cube.rgb &&
+                            result17.cube.remap==gold.cube.remap && abs(result17.meanError-gold.meanError)<1e-6 &&
+                            abs(result17.peakError-gold.peakError)<1e-6);
+                        if(rep)small.writefln("%s,%d,%s,%.4f,%d,%s",limits[0],rep,profiles.batchFirst,
+                            ms,result17.cube.edge,result17.cube.remap.length!=0);
+                    }
+                }
+                profiles.batchFirst=true;
+            }
             if(pair[0]==.03){
                 foreach(rep;0..7)foreach(order;0..2){
                     profiles.sparseScreen=(rep+order)%2!=0;

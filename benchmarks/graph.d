@@ -68,9 +68,9 @@ void spectrum(bool fftOnly=false){
                 auto g=new PortableVision(b,lib(b));scope(exit)g.close();
                 import std.conv : to;
                 if(mode==5){
-                    g.fixedRows=g.fixedColumns=false;
+                    g.scatterRows=g.scatterColumns=false;
                     filters(g,b.to!string~"_previous",w,h,input,gold,mode,log);
-                    g.fixedRows=g.fixedColumns=true;
+                    g.scatterRows=g.scatterColumns=true;
                     if(w>3072){
                         g.radixFive=true;
                         filters(g,b.to!string~"_both",w,h,input,gold,mode,log);
@@ -199,7 +199,7 @@ void pairedFFT(){
                     t[4]=spectralRef(w,h,input.ptr,null,gold.ptr);
                     enforce(t[4]>0);
                 }else{
-                    g.fixedRows=(mode&1)!=0;g.fixedColumns=(mode&2)!=0;
+                    g.scatterRows=(mode&1)!=0;g.scatterColumns=(mode&2)!=0;
                     g.stageSpectrum(input,w,h);
                     t[mode]=timed({g.residentFFT();g.residentFFT(true);});
                 }
