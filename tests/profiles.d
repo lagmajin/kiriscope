@@ -73,6 +73,8 @@ void main(string[] args){
         auto fallback=new CudaCubeEvaluator("build/missing-evaluator.dll",true);
         scope(exit)fallback.close();
         enforce(fallback.fallbackReason.length);
+        auto reuse=File("build/probe_reuse.csv","w");
+        reuse.writeln("mean_limit,rep,reuse,ms,accepted,edge,mean,peak");
         auto comparisons=File("build/reject.csv","w");
         comparisons.writeln("rep,sparse,ms,mean,peak");
         auto coldLog=File("build/de00_cold.csv","w");
@@ -99,6 +101,19 @@ void main(string[] args){
                         meanDelta<1e-6 && peakDelta<1e-6 &&
                         c.cube.rgb==reference.cube.rgb && c.cube.remap==reference.cube.remap);
             }
+            foreach(rep;0..7)foreach(order;0..2){
+                profiles.reuseProbes=(rep+order)%2!=0;
+                auto timer=StopWatch(AutoStart.yes);
+                auto picked=profiles.selectICC(args[1],args[3],pair[0],pair[1],129,
+                    RenderingIntent.relative,samples,metric,true,tuner);
+                auto ms=timer.peek.total!"usecs"/1000.;
+                enforce(picked.accepted==reference.accepted && picked.cube.rgb==reference.cube.rgb &&
+                    picked.cube.remap==reference.cube.remap && abs(picked.peakError-reference.peakError)<1e-6 &&
+                    abs(picked.meanError-reference.meanError)<1e-6);
+                if(rep)reuse.writefln("%s,%d,%s,%.3f,%s,%d,%.10g,%.10g",pair[0],rep,
+                    profiles.reuseProbes,ms,picked.accepted,picked.cube.edge,picked.meanError,picked.peakError);
+            }
+            profiles.reuseProbes=true;
             if(pair[0]==.03){
                 foreach(rep;0..7)foreach(order;0..2){
                     profiles.sparseScreen=(rep+order)%2!=0;

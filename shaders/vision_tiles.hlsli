@@ -7,6 +7,69 @@ groupshared float2 fftTile[2048];
 float2 multiplyPhase(float2 z,float2 t){
     return float2(z.x*t.x-z.y*t.y,z.x*t.y+z.y*t.x);
 }
+// UHD row and transposed column transforms have constant radix schedules.
+void radixStage(uint row,uint lane,uint len,uint bank,uint span,uint r,bool inv,bool directStore){
+    uint groupSize=r*span;
+    if(r==4){
+        for(uint k=lane;k<len/4;k+=256){
+            uint j=k%span,idx=k/span*groupSize+j;
+            float2 t;
+            sincos((inv?1.57079632679:-1.57079632679)*float(j)/span,t.y,t.x);
+            float2 u=multiplyPhase(t,t);
+            float2 a=fftTile[bank+k],b=multiplyPhase(fftTile[bank+k+len/4],t);
+            float2 c=multiplyPhase(fftTile[bank+k+len/2],u);
+            float2 d=multiplyPhase(fftTile[bank+k+3*(len/4)],multiplyPhase(t,u));
+            float2 odd=b-d,rot=(inv?1.0:-1.0)*float2(-odd.y,odd.x);
+            fftTile[1024-bank+idx]=(a+c)+(b+d);
+            fftTile[1024-bank+idx+span]=(a-c)+rot;
+            fftTile[1024-bank+idx+2*span]=(a+c)-(b+d);
+            fftTile[1024-bank+idx+3*span]=(a-c)-rot;
+        }
+    }else if(r==5){
+        for(uint k=lane;k<len/5;k+=256){
+            uint j=k%span,idx=k/span*groupSize+j;
+            float2 t;
+            sincos((inv?1.25663706144:-1.25663706144)*float(j)/span,t.y,t.x);
+            float2 u=multiplyPhase(t,t);
+            float2 a=fftTile[bank+k],b=multiplyPhase(fftTile[bank+k+len/5],t);
+            float2 c=multiplyPhase(fftTile[bank+k+2*(len/5)],u);
+            float2 d=multiplyPhase(fftTile[bank+k+3*(len/5)],multiplyPhase(t,u));
+            float2 e=multiplyPhase(fftTile[bank+k+4*(len/5)],multiplyPhase(u,u));
+            float2 s=b+e,v=c+d;
+            float2 m=a+.30901699437*s-.80901699437*v;
+            float2 p=a-.80901699437*s+.30901699437*v;
+            float2 g=.95105651630*(b-e)+.58778525229*(c-d);
+            float2 z=.58778525229*(b-e)-.95105651630*(c-d);
+            float2 rot=(inv?1.0:-1.0)*float2(-g.y,g.x);
+            float2 rot2=(inv?1.0:-1.0)*float2(-z.y,z.x);
+            if(directStore){
+                uint outIndex=row*len+idx;
+                float2 outputs[5]={a+s+v,m+rot,p+rot2,p-rot2,m-rot};
+                [unroll]for(uint jOut=0;jOut<5;jOut++)
+                    writeZ(outIndex+jOut*span,inv?outputs[jOut]/len:outputs[jOut]);
+                continue;
+            }
+            fftTile[1024-bank+idx]=a+s+v;
+            fftTile[1024-bank+idx+span]=m+rot;
+            fftTile[1024-bank+idx+2*span]=p+rot2;
+            fftTile[1024-bank+idx+3*span]=p-rot2;
+            fftTile[1024-bank+idx+4*span]=m-rot;
+        }
+    }else if(r==3){
+        for(uint k=lane;k<len/3;k+=256){
+            uint j=k%span,idx=k/span*groupSize+j;
+            float2 t;
+            sincos((inv?2.09439510239:-2.09439510239)*float(j)/span,t.y,t.x);
+            float2 a=fftTile[bank+k],b=multiplyPhase(fftTile[bank+k+len/3],t);
+            float2 c=multiplyPhase(fftTile[bank+k+2*(len/3)],multiplyPhase(t,t));
+            float2 mid=a-.5*(b+c),odd=b-c;
+            float2 rot=(inv?.86602540378:-.86602540378)*float2(-odd.y,odd.x);
+            fftTile[1024-bank+idx]=a+b+c;
+            fftTile[1024-bank+idx+span]=mid+rot;
+            fftTile[1024-bank+idx+2*span]=mid-rot;
+        }
+    }
+}
 void tiledSpectrum(uint row,uint lane){
     bool column=(level&1)!=0,inv=(level&2)!=0;
     uint parts=1+((level>>2)&65535),part=row%parts;
@@ -28,6 +91,27 @@ void tiledSpectrum(uint row,uint lane){
         }
     }else for(uint k=lane;k<len;k+=256)fftTile[k]=readZ(column?(k*parts+part)*w+row:row*w+k*parts+part);
     GroupMemoryBarrierWithGroupSync();
+    if(span==4 && !column && (level&0x04000000u) && (len==960 || len==720)){
+        uint rowSlot=row*parts+part;
+        if(len==960){
+            radixStage(rowSlot,lane,960,0,4,4,inv,false);
+            GroupMemoryBarrierWithGroupSync();
+            radixStage(rowSlot,lane,960,1024,16,4,inv,false);
+            GroupMemoryBarrierWithGroupSync();
+            radixStage(rowSlot,lane,960,0,64,3,inv,false);
+            GroupMemoryBarrierWithGroupSync();
+            radixStage(rowSlot,lane,960,1024,192,5,inv,true);
+        }else{
+            radixStage(rowSlot,lane,720,0,4,4,inv,false);
+            GroupMemoryBarrierWithGroupSync();
+            radixStage(rowSlot,lane,720,1024,16,3,inv,false);
+            GroupMemoryBarrierWithGroupSync();
+            radixStage(rowSlot,lane,720,0,48,3,inv,false);
+            GroupMemoryBarrierWithGroupSync();
+            radixStage(rowSlot,lane,720,1024,144,5,inv,true);
+        }
+        return;
+    }
     [loop]while(span<len){
         uint rem=len/span;
         uint r=rem%2==0?2:(rem%3==0?3:(rem%5==0?5:7));
@@ -46,64 +130,9 @@ void tiledSpectrum(uint row,uint lane){
             }
             return;
         }
-        if(r==4){
-            for(uint k=lane;k<len/4;k+=256){
-                uint j=k%span,idx=k/span*groupSize+j;
-                float2 t;
-                sincos((inv?1.57079632679:-1.57079632679)*float(j)/span,t.y,t.x);
-                float2 u=multiplyPhase(t,t);
-                float2 a=fftTile[bank+k],b=multiplyPhase(fftTile[bank+k+len/4],t);
-                float2 c=multiplyPhase(fftTile[bank+k+len/2],u);
-                float2 d=multiplyPhase(fftTile[bank+k+3*(len/4)],multiplyPhase(t,u));
-                float2 odd=b-d,rot=(inv?1.0:-1.0)*float2(-odd.y,odd.x);
-                fftTile[1024-bank+idx]=(a+c)+(b+d);
-                fftTile[1024-bank+idx+span]=(a-c)+rot;
-                fftTile[1024-bank+idx+2*span]=(a+c)-(b+d);
-                fftTile[1024-bank+idx+3*span]=(a-c)-rot;
-            }
-        }else if(r==5 && (level&0x20000000u)){
-            for(uint k=lane;k<len/5;k+=256){
-                uint j=k%span,idx=k/span*groupSize+j;
-                float2 t;
-                sincos((inv?1.25663706144:-1.25663706144)*float(j)/span,t.y,t.x);
-                float2 u=multiplyPhase(t,t);
-                float2 a=fftTile[bank+k],b=multiplyPhase(fftTile[bank+k+len/5],t);
-                float2 c=multiplyPhase(fftTile[bank+k+2*(len/5)],u);
-                float2 d=multiplyPhase(fftTile[bank+k+3*(len/5)],multiplyPhase(t,u));
-                float2 e=multiplyPhase(fftTile[bank+k+4*(len/5)],multiplyPhase(u,u));
-                float2 s=b+e,v=c+d;
-                float2 m=a+.30901699437*s-.80901699437*v;
-                float2 p=a-.80901699437*s+.30901699437*v;
-                float2 g=.95105651630*(b-e)+.58778525229*(c-d);
-                float2 z=.58778525229*(b-e)-.95105651630*(c-d);
-                float2 rot=(inv?1.0:-1.0)*float2(-g.y,g.x);
-                float2 rot2=(inv?1.0:-1.0)*float2(-z.y,z.x);
-                if(groupSize==len && !column && (level&0x08000000u)){
-                    uint outIndex=row*w+part*len+idx;
-                    float2 outputs[5]={a+s+v,m+rot,p+rot2,p-rot2,m-rot};
-                    [unroll]for(uint jOut=0;jOut<5;jOut++)
-                        writeZ(outIndex+jOut*span,inv?outputs[jOut]/len:outputs[jOut]);
-                    continue;
-                }
-                fftTile[1024-bank+idx]=a+s+v;
-                fftTile[1024-bank+idx+span]=m+rot;
-                fftTile[1024-bank+idx+2*span]=p+rot2;
-                fftTile[1024-bank+idx+3*span]=p-rot2;
-                fftTile[1024-bank+idx+4*span]=m-rot;
-            }
-        }else if(r==3 && (level&0x40000000u)){
-            for(uint k=lane;k<len/3;k+=256){
-                uint j=k%span,idx=k/span*groupSize+j;
-                float2 t;
-                sincos((inv?2.09439510239:-2.09439510239)*float(j)/span,t.y,t.x);
-                float2 a=fftTile[bank+k],b=multiplyPhase(fftTile[bank+k+len/3],t);
-                float2 c=multiplyPhase(fftTile[bank+k+2*(len/3)],multiplyPhase(t,t));
-                float2 mid=a-.5*(b+c),odd=b-c;
-                float2 rot=(inv?.86602540378:-.86602540378)*float2(-odd.y,odd.x);
-                fftTile[1024-bank+idx]=a+b+c;
-                fftTile[1024-bank+idx+span]=mid+rot;
-                fftTile[1024-bank+idx+2*span]=mid-rot;
-            }
+        if(r==4 || (r==5 && (level&0x20000000u)) || (r==3 && (level&0x40000000u))){
+            radixStage(row*parts+part,lane,len,bank,span,r,inv,
+                       groupSize==len && !column && (level&0x08000000u));
         }else if(r==2 && (level&0x80000000u)){
             // Both outputs share the same rotated second input.
             for(uint k=lane;k<len/2;k+=256){

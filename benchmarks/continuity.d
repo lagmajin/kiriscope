@@ -203,11 +203,11 @@ void video(){
     }
     enforce(peak<=3);
 }
-void natural(string root,bool restart,int start=0){
+void natural(string root,bool restart,int start=0,bool memory=false){
     import std.conv : to;
     enum w=512,h=288,n=w*h;
-    auto log=File(start?"build/key"~start.to!string~".csv":restart?"build/natural_lost.csv":"build/natural.csv","w");
-    log.writeln("clip,method,us,initial,on_object,off_object,recovered_on,recovered_off,window_on,window_off,window_total_on,window_total_off");
+    auto log=File(memory?"build/memory.csv":start?"build/key"~start.to!string~".csv":restart?"build/natural_lost.csv":"build/natural.csv","w");
+    log.writeln("clip,method,us,initial,on_object,off_object,recovered_on,recovered_off,window_on,window_off,window_total_on,window_total_off,window_distinct_on,window_sustained_on");
     auto ctx=Context.open(Backend.cuda,lib);
     scope(exit)ctx.close();
     foreach(name;["bmx-trees","libby"]){
@@ -215,19 +215,21 @@ void natural(string root,bool restart,int start=0){
         if(start && name!="libby")continue;
         auto first=Mat8.wrap(raw[start*n..start*n+n],w,h);
         auto next=Mat8(w,h);
+        auto rgb=memory?cast(ubyte[])read("build/"~name~".rgb"):null;
         auto masks=cast(ubyte[])read(root~"/"~name~".multi");
         enforce(masks.length==2*raw.length);
-        foreach(mode;[1,3,4,5,6,7,8,9,10,2]){
-            auto refImpl=mode==2?seqOpen():null;
+        foreach(mode;memory?[1,9,14,16,18,20,22,2,120]:[1,3,4,5,6,7,8,9,10,2]){
+            bool cv=mode==2 || mode==120;
+            auto refImpl=cv?seqOpen():null;
             scope(exit)if(refImpl)seqClose(refImpl);
-            auto anchored=mode==2?null:new CudaAnchorFlow(ctx,accel,mode>=9 && start?Mat8.wrap(raw[0..n],w,h):first);
+            auto anchored=cv?null:new CudaAnchorFlow(ctx,accel,mode>=9 && start?Mat8.wrap(raw[0..n],w,h):first);
             scope(exit)if(anchored !is null)anchored.close();
-            if(mode>=3){
+            if(mode>=3 && !cv){
                 if(mode>=9){
                     if(start)CudaAnchorFlow.reanchor(anchored,ctx,accel,first);
                     anchored.verifySupport(true);
                 }
-                anchored.partialInterval=mode>=9?mode-6:mode;
+                anchored.partialInterval=mode>=12?3:mode>=9?mode-6:mode;
                 anchored.localRestart=restart;
             }
             Point[] origin;
@@ -252,7 +254,10 @@ void natural(string root,bool restart,int start=0){
                 int x=cast(int)round(p.x),y=cast(int)round(p.y);
                 return x>=0 && y>=0 && x<w && y<h && masks[frame*2*n+y*w+x]!=0;
             }
+            auto bank=mode>=12?new PatchMemory(first,Mat8.wrap(masks[0..n],w,h),origin,rgb[0..3*n]):null;
             int initial,onTarget,offTarget,back,bad,win,miss,totalOn,totalOff;
+            int distinct,persistent;
+            auto noted=new bool[origin.length],prior=noted.dup;
             auto missing=new int[origin.length];
             foreach(p;origin)initial+=inside(p,start);
             foreach(i;start+1..raw.length/n){
@@ -273,23 +278,29 @@ void natural(string root,bool restart,int start=0){
                         }
                     }
                 }
+                if(bank !is null)bank.advance(next,outFlow,mode%100,rgb[i*3*n..(i+1)*3*n]);
                 ns+=timer.peek.total!"nsecs";
 
                 foreach(j,p;outFlow)if(inside(origin[j],start)){
-                    if(!p.found){++missing[j];continue;}
+                    if(!p.found){prior[j]=false;++missing[j];continue;}
                     bool ok=inside(p.position,i);
+                    persistent+=prior[j] && ok;
+                    prior[j]=false;
                     onTarget+=ok;offTarget+=!ok;
                     if(missing[j]>=2){back+=ok;bad+=!ok;}
                     // Eight frames after local minima in annotated visible area.
                     if(name=="bmx-trees" ? (i>17 && i<=25)||(i>68 && i<=76) : i>34 && i<=42){
                         totalOn+=ok;totalOff+=!ok;
-                        if(missing[j]>=2){win+=ok;miss+=!ok;}
+                        if(missing[j]>=2){
+                            win+=ok;miss+=!ok;
+                            if(ok){prior[j]=true;distinct+=!noted[j];noted[j]=true;}
+                        }
                     }
                     missing[j]=0;
                 }
             }
-            log.writefln("%s,%d,%.2f,%d,%d,%d,%d,%d,%d,%d,%d,%d",name,mode,ns/1000./(raw.length/n-start-1),initial,onTarget,offTarget,back,bad,win,miss,totalOn,totalOff);
+            log.writefln("%s,%d,%.2f,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",name,mode,ns/1000./(raw.length/n-start-1),initial,onTarget,offTarget,back,bad,win,miss,totalOn,totalOff,distinct,persistent);
         }
     }
 }
-void main(string[] args){if(args.length==3 && args[1]=="keys"){foreach(start;[20,24,26,28,30,32])natural(args[2],true,start);return;}if(args.length==3 && args[1]=="natural"){natural(args[2],false);natural(args[2],true);return;}if(args.length>1 && args[1]=="video")video();else if(args.length>1)tracks(true,args[1]=="probe");else{tracks(false);video();}}
+void main(string[] args){if(args.length==3 && args[1]=="memory"){natural(args[2],true,0,true);return;}if(args.length==3 && args[1]=="keys"){foreach(start;[20,24,26,28,30,32])natural(args[2],true,start);return;}if(args.length==3 && args[1]=="natural"){natural(args[2],false);natural(args[2],true);return;}if(args.length>1 && args[1]=="video")video();else if(args.length>1)tracks(true,args[1]=="probe");else{tracks(false);video();}}

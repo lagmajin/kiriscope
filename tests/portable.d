@@ -19,6 +19,19 @@ void main(){
             foreach(i,v;z)enforce(abs(v-input[i])<1e-4);
         }
         g.radixFive=false;
+        {
+            enum width=3840,height=2160;
+            auto impulse=new float[2*width*height];
+            impulse[]=0;
+            impulse[2*(width+2)]=1;
+            g.fft32InPlace(impulse,width,height);
+            import std.math : PI,cos,sin;
+            foreach(y;[0,1,719,height-1])foreach(x;[0,1,959,width-1]){
+                auto theta=-2*PI*(2.*x/width+1.*y/height);
+                int i=2*(width*y+x);
+                enforce(abs(impulse[i]-cos(theta))<1e-4 && abs(impulse[i+1]-sin(theta))<1e-4);
+            }
+        }
         foreach(w;[1,5,16,39,127,320]){
             int h=w==1?1:15;
             auto a=Mat64f(w,h);

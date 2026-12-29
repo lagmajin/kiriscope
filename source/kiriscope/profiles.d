@@ -363,21 +363,27 @@ final class ColorProfiles {
     /// largest midpoint error across a 9 x 9 grid of the other two axes.
     ColorCube adaptiveICC(string src,string dst,int size=65,
                           RenderingIntent intent=RenderingIntent.relative){
-        return adaptiveGrid(src,dst,size,intent,true);
+        float[] table;
+        return adaptiveGrid(src,dst,size,intent,true,table);
     }
-    private ColorCube adaptiveGrid(string src,string dst,int size,RenderingIntent intent,bool bake){
+    private ColorCube adaptiveGrid(string src,string dst,int size,RenderingIntent intent,bool bake,ref float[] table){
         import std.math : abs;
         import std.algorithm : max;
         enforce(size>=2 && size<=129);
         enum stride=9*9*3;
-        auto probes=new float[3*129*stride];
-        foreach(axis;0..3)foreach(i;0..129)foreach(j;0..81){
-            int off=(axis*129+i)*stride+3*j;
-            probes[off+axis]=i/128.0f;
-            probes[off+(axis+1)%3]=(j%9)/8.0f;
-            probes[off+(axis+2)%3]=(j/9)/8.0f;
+        // The response along each axis is independent of the grid size.
+        if(!table.length){
+            auto probes=new float[3*129*stride];
+            foreach(axis;0..3)foreach(i;0..129)foreach(j;0..81){
+                int off=(axis*129+i)*stride+3*j;
+                probes[off+axis]=i/128.0f;
+                probes[off+(axis+1)%3]=(j%9)/8.0f;
+                probes[off+(axis+2)%3]=(j/9)/8.0f;
+            }
+            icc(probes,src,dst,intent);
+            table=probes;
         }
-        icc(probes,src,dst,intent);
+        auto probes=table;
         auto result=ColorCube.identity(size);
         result.remap=new float[387];
         int[129][3] knots;
@@ -419,20 +425,26 @@ final class ColorProfiles {
     /// Screen large candidates using exactly the four vertices per probe.
     /// Never return a partially transformed cube. Adaptive grids use CPU scoring here.
     bool sparseScreen=true;
+    bool reuseProbes=true;
     private void screen(ref ColorCube c,const(float)[] probes,string src,string dst,RenderingIntent intent){
+        auto seen=reuseProbes?new bool[c.rgb.length/3]:null;
         auto offsets=new int[probes.length/3*4];
         auto batch=new float[offsets.length*3];
         size_t count;
         for(size_t p=0;p<probes.length;p+=3){
             float[3] weights;
             foreach(i;tetra(c,probes,p,weights)){
+                if(seen.length){
+                    if(seen[i])continue;
+                    seen[i]=true;
+                }
                 offsets[count]=3*i;
                 batch[count*3..count*3+3]=c.rgb[3*i..3*i+3];
                 ++count;
             }
         }
-        icc(batch,src,dst,intent);
-        foreach(i,j;offsets)c.rgb[j..j+3]=batch[3*i..3*i+3];
+        icc(batch[0..3*count],src,dst,intent);
+        foreach(i,j;offsets[0..count])c.rgb[j..j+3]=batch[3*i..3*i+3];
     }
     /// First passing candidate by storage size. Error bounds apply to the probes only.
     /// Failure returns no cube and the last measured errors.
@@ -458,14 +470,16 @@ final class ColorProfiles {
         auto sampleTruth=sampleRGB.dup;
         if(sampleTruth.length)icc(sampleTruth,src,dst,intent);
         CubeChoice result;
+        float[] axes;
         foreach(edge;[17,33,49,65,81,97,129]){
             int n=edge>maxEdge?maxEdge:edge;
             foreach(adaptive;[false,true]){
                 if(adaptive && n==129)continue;
                 ColorCube c;
+                if(!reuseProbes)axes=null;
                 if(sparseScreen && earlyReject && n>=81 && sampleRGB.length<=3*65536 &&
                    (metric==CubeMetric.de00SRGB || metric==CubeMetric.de00DisplayP3)){
-                    c=adaptive?adaptiveGrid(src,dst,n,intent,false):ColorCube.identity(n);
+                    c=adaptive?adaptiveGrid(src,dst,n,intent,false,axes):ColorCube.identity(n);
                     // Gather both sets before overwriting any input coordinates.
                     auto combined=probes~sampleRGB;
                     screen(c,combined,src,dst,intent);
@@ -482,7 +496,7 @@ final class ColorProfiles {
                     }
                     if(result.meanError>meanLimit || result.peakError>peakLimit)continue;
                 }
-                if(adaptive)c=adaptiveICC(src,dst,n,intent);
+                if(adaptive)c=adaptiveGrid(src,dst,n,intent,true,axes);
                 else{
                     c=ColorCube.identity(n);
                     icc(c.rgb,src,dst,intent);

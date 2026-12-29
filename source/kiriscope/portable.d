@@ -29,6 +29,7 @@ final class PortableVision {
     bool fuseFirstStage=true;
     bool directFinalFive=true;
     bool optimizeUHD=true;
+    bool fixedRows=true,fixedColumns=true;
     bool parallelSelection=true;
     bool transposeColumns=true;
     this(Backend backend,string path){
@@ -72,7 +73,9 @@ final class PortableVision {
                     else steps~=Step(41,w,h,0);
                 }
                 int tw=flip?h:w,th=flip?w:h;
-                steps~=Step(38,tw,th,pairedFlag|cast(uint)(((parts-1)<<2)|flags));
+                uint schedule=optimizeUHD && w==3840 && h==2160 && directFinalFive && groupedRadices &&
+                    (axis?fixedColumns:fixedRows)?0x04000000u:0;
+                steps~=Step(38,tw,th,schedule|pairedFlag|cast(uint)(((parts-1)<<2)|flags));
                 steps~=Step(flip?(tripleTranspose && parts==3?55:41):(groupedRadices && !axis && parts==4?53:22),tw,th,cast(uint)(((n/parts)<<18)|(parts<<2)|flags));
                 continue;
             }

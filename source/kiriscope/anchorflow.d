@@ -361,3 +361,101 @@ unittest{
     assert(flow[0].position.x==4 && flow[1].found && !flow[2].found);
     assert(gate.seeds[1].x==15 && !gate.revive(flow,hits));
 }
+
+/// First-frame ROI tracker. Only selected indices are modified, including on gaps.
+final class PatchMemory {
+    private struct Seed {
+        size_t id;
+        int x,y;
+        ubyte[49] patch;
+    }
+    private Seed[] seeds;
+    private bool[] used,eligible;
+    private bool[4096] likely;
+    private bool color;
+    private static int bin(const(ubyte)[] a,int i){
+        return ((a[i*3]>>4)<<8)|((a[i*3+1]>>4)<<4)|(a[i*3+2]>>4);
+    }
+    private int w,h;
+    private size_t count;
+    this(const Mat8 first,const Mat8 mask,const(Point)[] points,const(ubyte)[] rgb=null){
+        import std.math : round;
+        w=first.width;h=first.height;count=points.length;
+        enforce(w==mask.width && h==mask.height && first.channels==1 && mask.channels==1);
+        used=new bool[w*h];
+        if(rgb.length){
+            enforce(rgb.length==w*h*3);
+            eligible=new bool[w*h];
+            color=true;
+            int[4096] fg,bg;
+            foreach(y;0..h)foreach(x;0..w){
+                int b=bin(rgb,y*w+x);
+                if(mask.row(y)[x])++fg[b];else ++bg[b];
+            }
+            foreach(i,ref v;likely)v=fg[i]>=2 && fg[i]*4>bg[i];
+        }
+        foreach(i,p;points){
+            int x=cast(int)round(p.x),y=cast(int)round(p.y);
+            if(x<6 || y<6 || x>=w-6 || y>=h-6 || !mask.row(y)[x])continue;
+            Seed s;s.id=i;s.x=x;s.y=y;
+            foreach(j;0..7)foreach(k;0..7)s.patch[7*j+k]=first.row(y+j-3)[x+k-3];
+            seeds~=s;
+        }
+    }
+    void advance(const Mat8 frame,FlowResult[] flow,int limit=16,const(ubyte)[] rgb=null){
+        import std.math : abs;
+        enforce(frame.width==w && frame.height==h && frame.channels==1 && frame.continuous &&
+                flow.length==count && limit>0 && limit<=255);
+        if(color)enforce(rgb.length==w*h*3);
+        if(color)foreach(i,ref keep;eligible)keep=likely[bin(rgb,cast(int)i)];
+        used[]=false;
+        foreach(ref s;seeds){
+            int bx=s.x,by=s.y,best=49*limit;
+            void search(int cx,int cy,int radius,int step){
+                for(int y=cy-radius;y<=cy+radius;y+=step){
+                    if(y<6 || y>=h-6)continue;
+                    for(int x=cx-radius;x<=cx+radius;x+=step){
+                        if(x<6 || x>=w-6 || used[y*w+x])continue;
+                        if(color && !eligible[y*w+x])continue;
+                        int cost=3*(abs(x-s.x)+abs(y-s.y));
+                        foreach(j;0..7){
+                            auto base=(y+j-3)*w+x-3;
+                            foreach(k;0..7)cost+=abs(int(s.patch[7*j+k])-frame.pixels[base+k]);
+                            if(cost>=best)break;
+                        }
+                        if(cost<best){best=cost;bx=x;by=y;}
+                    }
+                }
+            }
+            search(s.x,s.y,40,2);
+            search(bx,by,2,1);
+            auto ok=best<49*limit;
+            if(ok && color){
+                int votes;
+                foreach(j;-1..2)foreach(k;-1..2)votes+=eligible[(by+j*3)*w+bx+k*3];
+                ok=votes>=7;
+            }
+            if(ok){used[by*w+bx]=true;s.x=bx;s.y=by;}
+            flow[s.id]=FlowResult(Point(s.x,s.y),double.nan,ok);
+        }
+    }
+}
+
+unittest{
+    auto a=Mat8(64,64),mask=Mat8(64,64);
+    a.pixels[]=0;mask.pixels[]=0;
+    auto rgb=new ubyte[64*64*3];
+    foreach(y;20..36)foreach(x;20..36){
+        a.row(y)[x]=cast(ubyte)(50+(x*3+y)%160);
+        mask.row(y)[x]=1;
+        rgb[(y*64+x)*3]=255;
+    }
+    Point[2] seeds=[Point(28,28),Point(12,12)];
+    auto bank=new PatchMemory(a,mask,seeds,rgb);
+    FlowResult[2] flow;
+    flow[1]=FlowResult(Point(4,7),0,true);
+    bank.advance(a,flow,20,new ubyte[rgb.length]);
+    assert(!flow[0].found && flow[1].found);
+    bank.advance(a,flow,20,rgb);
+    assert(flow[0].found && flow[0].position==seeds[0] && flow[1].position==Point(4,7));
+}

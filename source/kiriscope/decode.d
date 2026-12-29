@@ -1,5 +1,7 @@
 module kiriscope.decode;
 
+static import std.stdio;
+
 import kiriscope.accelerate : NativePlugin;
 import kiriscope.mat : Mat8;
 import std.exception : enforce;
@@ -190,14 +192,19 @@ final class NvBridge {
         pending++;
     }
     /// Retrieve the oldest packet. Drain all pending packets before finishEncode().
-    ubyte[] collectEncode(){
+    ubyte[] collectEncode(){return collectBorrowed().dup;}
+    /// Write the borrowed packet before the encoder reuses its storage.
+    void writeEncode(ref std.stdio.File output){
+        output.rawWrite(collectBorrowed());
+    }
+    private const(ubyte)[] collectBorrowed(){
         enforce(encoder && pending);
         const(ubyte)* data;
         char[512] error;
         int n=plugin.symbol!CollectFrame("kiri_hevc_collect")(encoder,&data,error.ptr);
         enforce(n>0,error.ptr.fromStringz.idup);
         pending--;
-        return data[0..n].dup;
+        return data[0..n];
     }
     void finishEncode(){
         enforce(!pending,"Collect the last HEVC packet first");

@@ -24,8 +24,9 @@ void main(string[] args){
             bool have=b.next(f);
             auto after=t.peek;nextUs+=(after-before).total!"usecs";
             while(pending && (!have || pending==3)){
-                auto packet=b.collectEncode();--pending;
-                file.rawWrite(packet);bytes+=packet.length;
+                if(mode==3)file.rawWrite(b.collectEncode());
+                else b.writeEncode(file);
+                --pending;
             }
             collectUs+=(t.peek-after).total!"usecs";
             if(!have)break;
@@ -35,7 +36,7 @@ void main(string[] args){
             pending++;
             times~=(t.peek-before).total!"usecs"/1000.;
         }
-        b.finishEncode();file.close();
+        b.finishEncode();bytes=file.tell();file.close();
         auto ms=t.peek.total!"usecs"/1000.;
         enforce(times.length>0);
         sort(times);

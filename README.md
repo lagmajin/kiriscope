@@ -2,6 +2,8 @@
 
 D言語の画像・動画処理ライブラリです。CPUの画像処理はDで実装し、PNG入出力にはlibpng 1.6を使います。OpenCVは比較用で、本体へのリンクは不要です。
 
+[初期点の再探索・4K FFTの段構成・HEVC書き込み・ICC試験色の共有](docs/id-schedule.md)
+
 [Libbyの参照更新・FFTの最終段・NVENCの設定・LUTの棄却](docs/key-preset.md)
 
 [部分遮蔽・FFT入力融合・4K PQ・色差評価初回費用](docs/partial-pq.md)
