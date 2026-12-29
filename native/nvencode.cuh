@@ -44,9 +44,9 @@ struct Hevc {
         cudaEvent_t packed=nullptr;
         bool deferred=false;
         std::vector<unsigned char> bytes;
+        NV_ENC_OUTPUT_PTR stream=nullptr;
+        NV_ENC_INPUT_PTR mapped=nullptr;
     } slots[3];
-    NV_ENC_OUTPUT_PTR stream=nullptr;
-    NV_ENC_INPUT_PTR mapped=nullptr;
     std::mutex mutex;
     std::condition_variable ready;
     std::exception_ptr failure;
@@ -65,8 +65,10 @@ struct Hevc {
             cudaEventSynchronize(slot.packed);
             cudaEventDestroy(slot.packed);
         }
-        if(mapped)api.nvEncUnmapInputResource(session,mapped);
-        if(stream)api.nvEncDestroyBitstreamBuffer(session,stream);
+        for(auto& slot:slots){
+            if(slot.mapped)api.nvEncUnmapInputResource(session,slot.mapped);
+            if(slot.stream)api.nvEncDestroyBitstreamBuffer(session,slot.stream);
+        }
         for(auto& slot:slots)if(slot.registered)api.nvEncUnregisterResource(session,slot.registered);
         if(session)api.nvEncDestroyEncoder(session);
         for(auto& slot:slots)if(slot.pixels)cudaFree(slot.pixels);
@@ -129,10 +131,10 @@ struct Hevc {
         vui.colourMatrix=transfer==1?NV_ENC_VUI_MATRIX_COEFFS_BT709:NV_ENC_VUI_MATRIX_COEFFS_BT2020_NCL;
         ok(api.nvEncInitializeEncoder(session,&config),"Initialize Main10");
         allocate(slots[0]);
-        NV_ENC_CREATE_BITSTREAM_BUFFER buf{};buf.version=NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
-        ok(api.nvEncCreateBitstreamBuffer(session,&buf),"Create bitstream buffer");stream=buf.bitstreamBuffer;
     }
     void allocate(Slot& slot){
+        NV_ENC_CREATE_BITSTREAM_BUFFER buf{};buf.version=NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
+        ok(api.nvEncCreateBitstreamBuffer(session,&buf),"Create bitstream buffer");slot.stream=buf.bitstreamBuffer;
         check(cudaEventCreateWithFlags(&slot.packed,cudaEventDisableTiming));
         check(cudaMallocPitch(&slot.pixels,&slot.pitch,width*2,height*3/2));
         NV_ENC_REGISTER_RESOURCE reg{};reg.version=NV_ENC_REGISTER_RESOURCE_VER;
@@ -157,12 +159,18 @@ struct Hevc {
             require(cuCtxPushCurrent(device)==CUDA_SUCCESS,"Cannot attach encoder context");
             struct Pop{~Pop(){CUcontext c;cuCtxPopCurrent(&c);}} pop;
             std::unique_lock<std::mutex> lock(mutex);
+            uint64_t issued=0;
             for(;;){
                 ready.wait(lock,[&]{return stopping || done<sent;});
                 if(done==sent)return;
+                // Submit ready frames before blocking on the oldest bitstream.
+                while(issued<sent){
+                    auto& next=slots[issued%capacity];
+                    lock.unlock();issue(next);lock.lock();++issued;
+                }
                 auto& slot=slots[done%capacity];
                 lock.unlock();
-                encode(slot);
+                retrieve(slot);
                 lock.lock();++done;ready.notify_all();
             }
         }catch(...){
@@ -177,24 +185,38 @@ struct Hevc {
         if(failure)std::rethrow_exception(failure);
         packet.swap(slots[taken++%capacity].bytes);
     }
-    void submit(Bridge* s,bool background=false,bool defer=false){
+    using Copy420=int (*)(const void*,int,void*,int,int,int);
+    void submit(Bridge* s,bool background=false,bool defer=false,bool preserve=false,Copy420 copy=nullptr){
         require(sent-taken<uint64_t(capacity) && (background || sent==taken),"Collect pending packet first");
         auto& slot=slots[sent%capacity];
         require(!finished && s->dx12 && profile(s)==transfer && width==s->meta.width && height==s->meta.height,"Changed frame format");
         if(s->direct)require(!s->color.mode||s->meta.primaries==1||s->meta.primaries==2||s->meta.primaries==9||s->meta.primaries==12,"Unsupported color primaries");
-        pack420<<<dim3((width+31)/32,(height+31)/32),dim3(16,16)>>>(s->direct?0:s->shared.surface,slot.pixels,int(slot.pitch/2),width,height,transfer,s->meta,s->color,s->cube,s->edge);
+        if(preserve){
+            require(s->direct && !s->color.mode && !s->cube && s->meta.bits==10 &&
+                    !s->meta.full && s->meta.matrix==9 && transfer!=1,
+                    "P010 requires unchanged limited BT.2020 NCL PQ/HLG and encodeOnly");
+            if(copy){
+                require(!copy(s->meta.luma,s->meta.pitch,slot.pixels,int(slot.pitch),width,height),
+                        "P010 device copy failed");
+            }else{
+                check(cudaMemcpy2DAsync(slot.pixels,slot.pitch,s->meta.luma,s->meta.pitch,
+                    size_t(width)*2,height+height/2,cudaMemcpyDeviceToDevice,0));
+            }
+        }else pack420<<<dim3((width+31)/32,(height+31)/32),dim3(16,16)>>>(s->direct?0:s->shared.surface,slot.pixels,int(slot.pitch/2),width,height,transfer,s->meta,s->color,s->cube,s->edge);
         check(cudaGetLastError());
         // The next conversion uses the same stream, so texture reuse stays ordered.
         slot.deferred=background && defer;
         if(slot.deferred)check(cudaEventRecord(slot.packed,0));
         else check(cudaStreamSynchronize(0));
-        if(!background){encode(slot);packet.swap(slot.bytes);return;}
+        if(!background){issue(slot);retrieve(slot);packet.swap(slot.bytes);return;}
         if(!pending.valid())pending=std::async(std::launch::async,[this]{worker();});
         std::lock_guard<std::mutex> guard(mutex);
         if(failure)std::rethrow_exception(failure);
         ++sent;ready.notify_all();
     }
-    void encode(Slot& slot){
+    void issue(Slot& slot){
+        auto& mapped=slot.mapped;
+        auto stream=slot.stream;
         if(slot.deferred)check(cudaEventSynchronize(slot.packed));
         NV_ENC_MAP_INPUT_RESOURCE input{};input.version=NV_ENC_MAP_INPUT_RESOURCE_VER;input.registeredResource=slot.registered;
         ok(api.nvEncMapInputResource(session,&input),"Map NVENC input");mapped=input.mappedResource;
@@ -203,6 +225,11 @@ struct Hevc {
         pic.inputWidth=width;pic.inputHeight=height;pic.inputPitch=unsigned(slot.pitch);
         pic.inputTimeStamp=count;pic.frameIdx=unsigned(count);pic.bufferFmt=input.mappedBufferFmt;
         ok(api.nvEncEncodePicture(session,&pic),"Encode frame");
+        count++;
+    }
+    void retrieve(Slot& slot){
+        auto& mapped=slot.mapped;
+        auto stream=slot.stream;
         NV_ENC_LOCK_BITSTREAM lock{};lock.version=NV_ENC_LOCK_BITSTREAM_VER;lock.outputBitstream=stream;
         ok(api.nvEncLockBitstream(session,&lock),"Wait for packet");
         auto data=(unsigned char*)lock.bitstreamBufferPtr;
@@ -210,7 +237,6 @@ struct Hevc {
         catch(...){api.nvEncUnlockBitstream(session,stream);throw;}
         ok(api.nvEncUnlockBitstream(session,stream),"Unlock packet");
         ok(api.nvEncUnmapInputResource(session,mapped),"Unmap input");mapped=nullptr;
-        count++;
     }
     void finish(){
         stop();if(failure)std::rethrow_exception(failure);
@@ -251,5 +277,9 @@ API int kiri_hevc_buffers(Hevc* e,int n,char* error){
 }
 API int kiri_hevc_defer(Hevc* e,Bridge* s,char* error){
     try{e->submit(s,true,true);return 0;}
+    catch(const std::exception& ex){snprintf(error,512,"%s",ex.what());return -1;}
+}
+API int kiri_hevc_p010(Hevc* e,Bridge* s,Hevc::Copy420 copy,char* error){
+    try{e->submit(s,true,true,true,copy);return 0;}
     catch(const std::exception& ex){snprintf(error,512,"%s",ex.what());return -1;}
 }

@@ -177,6 +177,18 @@ final class NvBridge {
         enforce(!plugin.symbol!QueueFrame(deferPack?"kiri_hevc_defer":"kiri_hevc_queue")(encoder,state,error.ptr),error.ptr.fromStringz.idup);
         pending++;
     }
+    /// Optional GPU copier. Pitches in bytes, W x (H + H/2) ushort samples.
+    /// Complete the copy on CUDA stream 0 before returning or enqueue there.
+    alias CopyP010=extern(C) int function(const(void)*,int,void*,int,int,int);
+    /// Encode unmodified limited-range BT.2020 NCL PQ/HLG directly from NVDEC.
+    /// Requires encodeOnly, sourceLinear and no LUT. NVENC is still lossy.
+    void queueSourceP010(CopyP010 copy=null){
+        enforce(encoder && current.luma && pending<capacity);
+        alias Enqueue=extern(C) int function(void*,void*,CopyP010,char*);
+        char[512] error;
+        enforce(!plugin.symbol!Enqueue("kiri_hevc_p010")(encoder,state,copy,error.ptr),error.ptr.fromStringz.idup);
+        pending++;
+    }
     /// Retrieve the oldest packet. Drain all pending packets before finishEncode().
     ubyte[] collectEncode(){
         enforce(encoder && pending);

@@ -49,18 +49,83 @@ struct AnchorConsensus {
         period=interval;
         minimum=max(8,cast(uint)points.length/10);
     }
+    bool similarityRecovery=true;
+    private bool projected;
+    private size_t[] ids;
+    // Sample two well-separated correspondences and keep only observed inliers.
+    private uint similarity(FlowResult[] points,uint n){
+        if(n<10)return 0;
+        uint best,seed=12347;
+        double ra=0,rb=0,tx=0,ty=0;
+        foreach(iter;0..512){
+            seed=1664525*seed+1013904223;
+            auto i=ids[(seed>>8)%n];
+            seed=1664525*seed+1013904223;
+            auto j=ids[(seed>>8)%n];
+            auto p=origin[i],q=origin[j],r=points[i].position,s=points[j].position;
+            double x=q.x-p.x,y=q.y-p.y,d=x*x+y*y;
+            if(d<1024)continue;
+            double u=s.x-r.x,v=s.y-r.y;
+            double a=(u*x+v*y)/d,b=(v*x-u*y)/d;
+            if(a*a+b*b<.16 || a*a+b*b>6.25)continue;
+            double cx=r.x-a*p.x+b*p.y,cy=r.y-b*p.x-a*p.y;
+            uint count;
+            foreach(k;ids[0..n]){
+                auto t=origin[k],z=points[k].position;
+                double ex=a*t.x-b*t.y+cx-z.x,ey=b*t.x+a*t.y+cy-z.y;
+                count+=ex*ex+ey*ey<=9;
+            }
+            if(count>best){best=count;ra=a;rb=b;tx=cx;ty=cy;}
+        }
+        if(best<10 || best*5<n)return 0;
+        foreach(k;ids[0..n]){
+            auto t=origin[k],z=points[k].position;
+            double ex=ra*t.x-rb*t.y+tx-z.x,ey=rb*t.x+ra*t.y+ty-z.y;
+            points[k].found=ex*ex+ey*ey<=9;
+        }
+        projected=true;
+        return best;
+    }
+    private bool[] local;
+    private uint localSupport(FlowResult[] points,uint n){
+        if(local.length!=points.length)local.length=points.length;
+        uint count;
+        foreach(i;0..n){
+            uint neighbours;
+            foreach(j;0..n){
+                if(i==j)continue;
+                double x=dx[i]-dx[j],y=dy[i]-dy[j];
+                if(x*x+y*y>16)continue;
+                auto a=positions[ids[i]],b=positions[ids[j]];
+                double r=(a.x-b.x)^^2+(a.y-b.y)^^2;
+                if(r>16 && r<=96*96 && ++neighbours==2)break;
+            }
+            local[i]=neighbours>=2;
+            count+=local[i];
+        }
+        if(count<6 || count*3<n)return 0;
+        foreach(i;0..n)points[ids[i]].found=local[i];
+        return count;
+    }
     private uint agree(FlowResult[] candidates,bool anchor){
         enforce(candidates.length==origin.length);
+        projected=false;
+        if(ids.length!=origin.length)ids.length=origin.length;
         auto base=anchor?origin:positions;
         uint n;
         foreach(i,ref p;candidates){
             if(!anchor && !active[i])p.found=false;
             if(!p.found)continue;
+            ids[n]=i;
             dx[n]=p.position.x-base[i].x;
             dy[n++]=p.position.y-base[i].y;
         }
+        if(!anchor && similarityRecovery && n>=6){
+            auto support=localSupport(candidates,n);
+            if(support)return support;
+        }
         uint floor=reference.empty?minimum:max(8u,minimum/3);
-        if(n<floor)return 0;
+        if(n<floor)return anchor && similarityRecovery?similarity(candidates,n):0;
         sort(dx[0..n]);sort(dy[0..n]);
         double x=dx[n/2],y=dy[n/2];
         uint valid,tight;
@@ -71,9 +136,22 @@ struct AnchorConsensus {
             tight+=a*a+b*b<=2.25;
         }
         if(!reference.empty && tight>=floor && tight*3>=n*2)return valid;
-        return valid>=minimum && valid*2>=n?valid:0;
+        if(valid>=minimum && valid*2>=n)return valid;
+        return anchor && similarityRecovery?similarity(candidates,n):0;
     }
-    bool needsAnchor(FlowResult[] flow){
+    // Revisit the anchor before the next scheduled check if most sampled
+    // patches look like the original again. Count textured patches only.
+    private bool nearReference(const Mat8 frame){
+        if(!similarityRecovery || frame.empty || reference.empty)return false;
+        enforce(frame.width==reference.width && frame.height==reference.height && frame.channels==1);
+        uint hits,total;
+        for(size_t j=0;j<origin.length;j+=1+origin.length/32){
+            hits+=patch(frame,origin[j],origin[j]);
+            total++;
+        }
+        return hits>=6 && hits*2>=total;
+    }
+    bool needsAnchor(FlowResult[] flow,const Mat8 frame=Mat8.init){
         ++age;
         if(!agree(flow,false)){
             lost=true;
@@ -91,14 +169,14 @@ struct AnchorConsensus {
         // Re-check the initial descriptors on the first accepted frame after
         // a gap, and more often while fewer than half the IDs are active.
         uint interval=support*2<origin.length?max(1u,period/3):period;
-        return returning || age>=interval;
+        return returning || age>=interval || (support*2<origin.length && nearReference(frame));
     }
     // A weak periodic match must not replace a healthier LK track.
     bool restore(FlowResult[] flow,FlowResult[] matches,const Mat8 frame=Mat8.init){
         uint count=agree(matches,true),current;
         foreach(p;flow)current+=p.found;
         age=0;
-        if(count && !reference.empty && !frame.empty){
+        if(count && !projected && !reference.empty && !frame.empty){
             import std.math : round;
             enforce(frame.width==reference.width && frame.height==reference.height && frame.channels==1);
             uint n;
@@ -138,7 +216,7 @@ final class CudaAnchorFlow {
     private int w,h,limit;
     private Point[] first;
     uint searches,reseeds;
-    this(Context ctx,string accelerator,const Mat8 image,int maxPoints=500,uint interval=30,bool verifyPatches=true){
+    this(Context ctx,string accelerator,const Mat8 image,int maxPoints=500,uint interval=30,bool verifyPatches=true,bool similarityRecovery=true){
         enforce(maxPoints>=8 && maxPoints<=4096 && interval);
         gpu=new CudaVision(accelerator);
         scope(failure)close();
@@ -149,6 +227,7 @@ final class CudaAnchorFlow {
         first=new Point[key.length];
         foreach(i,p;key)first[i]=Point(p.x,p.y);
         gate=AnchorConsensus(first,interval);
+        gate.similarityRecovery=similarityRecovery;
         if(verifyPatches)gate.retain(image);
         matches=new FlowResult[key.length];
     }
@@ -158,7 +237,7 @@ final class CudaAnchorFlow {
                 frame.continuous && flow.length==first.length);
         lk.advance(frame.pixels);
         lk.download(flow);
-        if(!gate.needsAnchor(flow))return;
+        if(!gate.needsAnchor(flow,frame))return;
         ++searches;
         gpu.stageOrb(1,frame,limit);
         gpu.pairOrb(48);
@@ -192,4 +271,20 @@ unittest{
     flow[]=FlowResult.init;
     assert(g.needsAnchor(flow));
     assert(!g.restore(flow,flow));
+}
+
+unittest{
+    Point[24] points;
+    FlowResult[24] flow,matches;
+    foreach(i,ref p;points){
+        p=Point(20+40*(i%6),20+40*(i/6));
+        matches[i]=FlowResult(Point(200-p.y,p.x+10),0,true);
+    }
+    matches[4].position=Point(0,0);
+    auto gate=AnchorConsensus(points);
+    assert(gate.needsAnchor(flow) && gate.suspended);
+    assert(gate.restore(flow,matches));
+    foreach(i,p;flow)assert(p.found==(i!=4));
+    foreach(i,ref p;flow)p=FlowResult(Point(20+i*33,500-i*10),0,false);
+    assert(gate.needsAnchor(flow) && gate.suspended);
 }

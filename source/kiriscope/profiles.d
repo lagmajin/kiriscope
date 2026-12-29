@@ -140,7 +140,29 @@ final class CudaCubeEvaluator {
     private Score score;
     private Release release;
     private double[] partial;
-    this(string library){
+    private bool tune;
+    private struct Key {
+        size_t samples;
+        int edge;
+        CubeMetric metric;
+        double meanLimit,peakLimit;
+        bool adaptive,prune;
+    }
+    private struct Plan {bool cuda;uint uses;long cost;}
+    private Plan[Key] plans;
+    private bool closed;
+    size_t cpuCalls,gpuCalls,calibrations;
+    string fallbackReason;
+    /// With autoSelect the device is optional. Timings are local to this workspace.
+    this(string library,bool autoSelect=false){
+        tune=autoSelect;
+        try{open(library);}
+        catch(Exception e){
+            if(!tune)throw e;
+            fallbackReason=e.msg;
+        }
+    }
+    private void open(string library){
         dll=new NativePlugin(library);
         scope(failure)dll.close();
         release=dll.symbol!Release("kiri_de00_close");
@@ -148,9 +170,63 @@ final class CudaCubeEvaluator {
         state=dll.symbol!Open("kiri_de00_open")();
         enforce(state !is null);
     }
+    void resetTimings(){plans=null;}
     void close(){
+        closed=true;
+        plans=null;
         if(!state)return;
         release(state);state=null;dll.close();
+    }
+    private void choose(const ref ColorCube c,const(float)[] probes,const(float)[] truth,
+                        ref CubeChoice result,CubeMetric metric,double meanLimit,double peakLimit,bool prune){
+        import std.datetime.stopwatch : StopWatch,AutoStart;
+        import std.math : abs;
+        enforce(!closed,"Closed LUT evaluator");
+        auto key=Key(probes.length,c.edge,metric,meanLimit,peakLimit,c.remap.length!=0,prune);
+        auto plan=key in plans;
+        bool trial=state && (!plan || plan.uses>=32);
+        auto timer=StopWatch(AutoStart.yes);
+        long cpuNs;
+        if(trial || !state || !plan.cuda){
+            evaluateCube(c,probes,truth,result,metric,meanLimit,peakLimit,prune,null);
+            cpuCalls++;
+            cpuNs=timer.peek.total!"nsecs";
+            if(!trial){
+                if(plan)plan.uses++;
+                return;
+            }
+        }
+        CubeChoice device;
+        auto gpuTimer=StopWatch(AutoStart.yes);
+        try{measure(c,probes,truth,device,metric);}
+        catch(Exception e){
+            fallbackReason=e.msg;
+            release(state);state=null;dll.close();plans=null;
+            if(!trial){
+                evaluateCube(c,probes,truth,result,metric,meanLimit,peakLimit,prune,null);
+                cpuCalls++;
+            }
+            return;
+        }
+        long gpuNs=gpuTimer.peek.total!"nsecs";
+        bool closeCall=abs(device.meanError-meanLimit)<=1e-6 || abs(device.peakError-peakLimit)<=1e-6;
+        if(trial){
+            calibrations++;
+            bool same=(result.meanError<=meanLimit && result.peakError<=peakLimit)==
+                      (device.meanError<=meanLimit && device.peakError<=peakLimit);
+            if(plans.length>=256)plans=null;
+            plans[key]=Plan(same && !closeCall && gpuNs<cpuNs*.95,0,gpuNs);
+            return; // CPU result for the calibration call
+        }
+        ++plan.uses;
+        if(gpuNs>plan.cost*3)plan.uses=32;
+        if(closeCall){
+            evaluateCube(c,probes,truth,result,metric,meanLimit,peakLimit,false,null);
+            cpuCalls++;
+        }else{
+            result=device;
+            gpuCalls++;
+        }
     }
     private void measure(const ref ColorCube c,const(float)[] probes,const(float)[] truth,
                          ref CubeChoice result,CubeMetric metric){
@@ -176,6 +252,10 @@ private void evaluateCube(const ref ColorCube c,const(float)[] probes,
     import std.algorithm : swap,min,max;
     import std.math : abs;
     if(gpu !is null){
+        if(gpu.tune){
+            gpu.choose(c,probes,truth,choice,metric,meanLimit,peakLimit,prune);
+            return;
+        }
         gpu.measure(c,probes,truth,choice,metric);
         // Recheck close calls with the original accumulation order.
         if(abs(choice.meanError-meanLimit)>1e-6 && abs(choice.peakError-peakLimit)>1e-6)return;

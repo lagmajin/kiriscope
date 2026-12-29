@@ -68,17 +68,25 @@ void main(string[] args){
     if(de00){
         auto gpuScore=new CudaCubeEvaluator("build/kiri_accel.dll");
         scope(exit)gpuScore.close();
-        auto log=File("build/de00_gpu.csv","w");
-        log.writeln("mean_limit,peak_limit,full_ms,early_ms,gpu_ms,accepted,edge,mean,peak,mean_delta,peak_delta");
+        auto tuner=new CudaCubeEvaluator("build/kiri_accel.dll",true);
+        scope(exit)tuner.close();
+        auto fallback=new CudaCubeEvaluator("build/missing-evaluator.dll",true);
+        scope(exit)fallback.close();
+        enforce(fallback.fallbackReason.length);
+        auto log=File("build/de00_auto.csv","w");
+        log.writeln("mean_limit,peak_limit,full_ms,early_ms,gpu_ms,auto_ms,cold_ms,cpu_calls,gpu_calls,calibrations,accepted,edge,mean,peak,mean_delta,peak_delta");
         foreach(pair;[[.2,2.0],[.05,.6],[.03,.4]]){
-            double[5][3] elapsedMs;
+            double[5][4] elapsedMs;
+            double cold=0;
+            auto beforeCPU=tuner.cpuCalls,beforeGPU=tuner.gpuCalls,beforeTrials=tuner.calibrations;
             double meanDelta=0,peakDelta=0;
             CubeChoice reference;
-            foreach(rep;0..6)foreach(order;0..3){
-                int fast=(rep+order)%3;
+            foreach(rep;0..6)foreach(order;0..4){
+                int fast=(rep+order)%4;
                 auto clock=StopWatch(AutoStart.yes);
                 auto c=profiles.selectICC(args[1],args[3],pair[0],pair[1],129,RenderingIntent.relative,
-                                          samples,metric,fast!=0,fast==2?gpuScore:null);
+                                          samples,metric,fast!=0,fast==2?gpuScore:fast==3?tuner:null);
+                if(!rep && fast==3)cold=clock.peek.total!"usecs"/1000.;
                 if(rep)elapsedMs[fast][rep-1]=clock.peek.total!"usecs"/1000.;
                 if(!rep && !order)reference=c;
                 meanDelta=max(meanDelta,abs(c.meanError-reference.meanError));
@@ -87,8 +95,13 @@ void main(string[] args){
                         meanDelta<1e-6 && peakDelta<1e-6 &&
                         c.cube.rgb==reference.cube.rgb && c.cube.remap==reference.cube.remap);
             }
+            if(pair[0]==.2){
+                auto cpu=profiles.selectICC(args[1],args[3],pair[0],pair[1],129,RenderingIntent.relative,samples,metric,true,fallback);
+                enforce(cpu.cube.rgb==reference.cube.rgb && !fallback.gpuCalls);
+            }
             foreach(ref t;elapsedMs)sort(t[]);
-            log.writefln("%s,%s,%.3f,%.3f,%.3f,%s,%d,%.9g,%.9g,%.9g,%.9g",pair[0],pair[1],elapsedMs[0][2],elapsedMs[1][2],elapsedMs[2][2],
+            log.writefln("%s,%s,%.3f,%.3f,%.3f,%.3f,%.3f,%d,%d,%d,%s,%d,%.9g,%.9g,%.9g,%.9g",pair[0],pair[1],elapsedMs[0][2],elapsedMs[1][2],elapsedMs[2][2],elapsedMs[3][2],cold,
+                tuner.cpuCalls-beforeCPU,tuner.gpuCalls-beforeGPU,tuner.calibrations-beforeTrials,
                 reference.accepted,reference.cube.edge,reference.meanError,reference.peakError,meanDelta,peakDelta);
         }
     }

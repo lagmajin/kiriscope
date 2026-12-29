@@ -1,5 +1,5 @@
 # After device.ps1 in an x64 MSVC + LDC shell. Uses the same OpenCV source tree.
-param([string]$Prefix='C:/vcpkg/installed/x64-windows',[switch]$ReusePyrLK,[string]$Clips)
+param([string]$Prefix='C:/vcpkg/installed/x64-windows',[switch]$ReusePyrLK,[string]$Clips,[string]$InputPQ,[string]$PreviousNV,[int]$FpsNum=60000,[int]$FpsDen=1001)
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 $env:PATH="$PWD/build/cvgpu/bin;$env:CUDA_PATH/bin/x64;$env:CUDA_PATH/bin;$Prefix/bin;$env:PATH"
@@ -39,4 +39,12 @@ if($Clips){
     }
     ./build/continuity.exe live
     ./build/continuity.exe probe
+}
+if($InputPQ){
+    ldc2 -O3 -release -fp-contract=off -Isource benchmarks/hdr_queue.d build/graph_ref.lib (Get-ChildItem source/kiriscope/*.d).FullName "$Prefix/lib/libpng16.lib" --of=build/hdr_queue.exe
+    $options=@($InputPQ,$FpsNum,$FpsDen)
+    if($PreviousNV){$options+=$PreviousNV}
+    ./build/hdr_queue.exe @options
+    if((Get-FileHash build/hdr_p010.hevc).Hash -ne (Get-FileHash build/hdr_opencv_cuda.hevc).Hash){throw 'P010 mismatch'}
+    if($PreviousNV -and (Get-FileHash build/hdr_pack.hevc).Hash -ne (Get-FileHash build/hdr_previous.hevc).Hash){throw 'Pack mismatch'}
 }

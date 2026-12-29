@@ -9,7 +9,8 @@ void main(){
         auto g=new PortableVision(b,b==Backend.vulkan?"build/kiri_vk.dll":"build/kiri_dx12.dll");
         scope(exit)g.close();
         writeln(b);
-        foreach(n;[1080,2160,3840,4096]){
+        foreach(five;[false,true])foreach(n;[1080,2160,3840,4096]){
+            g.radixFive=five;
             auto input=new float[2*n];
             foreach(i,ref v;input)v=(i%31)/31.0f;
             auto z=input.dup;
@@ -17,6 +18,7 @@ void main(){
             g.fft32InPlace(z,n,1,true);
             foreach(i,v;z)enforce(abs(v-input[i])<1e-4);
         }
+        g.radixFive=false;
         foreach(w;[1,5,16,39,127,320]){
             int h=w==1?1:15;
             auto a=Mat64f(w,h);
@@ -36,7 +38,7 @@ void main(){
         }
         // Four outputs per lane, incomplete final transpose tile in both axes.
         {
-            enum nx=3500,ny=1080;
+            enum nx=3500,ny=2100;
             auto impulse=new float[2*nx*ny];
             impulse[]=0;
             impulse[2*(nx+2)]=1;

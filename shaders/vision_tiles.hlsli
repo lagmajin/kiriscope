@@ -35,6 +35,29 @@ void tiledSpectrum(uint row,uint lane){
                 fftTile[1024-bank+idx+2*span]=(a+c)-(b+d);
                 fftTile[1024-bank+idx+3*span]=(a-c)-rot;
             }
+        }else if(r==5 && (level&0x20000000u)){
+            for(uint k=lane;k<len/5;k+=256){
+                uint j=k%span,idx=k/span*groupSize+j;
+                float2 t;
+                sincos((inv?1.25663706144:-1.25663706144)*float(j)/span,t.y,t.x);
+                float2 u=multiplyPhase(t,t);
+                float2 a=fftTile[bank+k],b=multiplyPhase(fftTile[bank+k+len/5],t);
+                float2 c=multiplyPhase(fftTile[bank+k+2*(len/5)],u);
+                float2 d=multiplyPhase(fftTile[bank+k+3*(len/5)],multiplyPhase(t,u));
+                float2 e=multiplyPhase(fftTile[bank+k+4*(len/5)],multiplyPhase(u,u));
+                float2 s=b+e,v=c+d;
+                float2 m=a+.30901699437*s-.80901699437*v;
+                float2 p=a-.80901699437*s+.30901699437*v;
+                float2 g=.95105651630*(b-e)+.58778525229*(c-d);
+                float2 z=.58778525229*(b-e)-.95105651630*(c-d);
+                float2 rot=(inv?1.0:-1.0)*float2(-g.y,g.x);
+                float2 rot2=(inv?1.0:-1.0)*float2(-z.y,z.x);
+                fftTile[1024-bank+idx]=a+s+v;
+                fftTile[1024-bank+idx+span]=m+rot;
+                fftTile[1024-bank+idx+2*span]=p+rot2;
+                fftTile[1024-bank+idx+3*span]=p-rot2;
+                fftTile[1024-bank+idx+4*span]=m-rot;
+            }
         }else if(r==3 && (level&0x40000000u)){
             for(uint k=lane;k<len/3;k+=256){
                 uint j=k%span,idx=k/span*groupSize+j;

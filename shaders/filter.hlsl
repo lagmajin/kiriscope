@@ -26,6 +26,31 @@ ConstantBuffer<Params> config : register(b0);
 #include "vision_tiles.hlsli"
 [numthreads(16,16,1)]
 void main(uint3 p : SV_DispatchThreadID, uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
+    if(sobel==55){
+        uint n=w/3;
+        uint2 a=p.xy%16;
+        if(p.x<n && p.y<h){
+            uint i=p.y*w+p.x;
+            bool inv=(level&2)!=0;
+            float2 t;
+            sincos((inv?6.28318530718:-6.28318530718)*float(p.x)/w,t.y,t.x);
+            float2 x=readZ(i),y=multiplyPhase(readZ(i+n),t);
+            float2 z=multiplyPhase(readZ(i+2*n),multiplyPhase(t,t));
+            float2 mid=x-.5*(y+z),odd=y-z;
+            float2 rot=(inv?.86602540378:-.86602540378)*float2(-odd.y,odd.x);
+            float scale=inv?1.0/3:1;
+            uint base=a.y*17+a.x;
+            fftTile[base]=(x+y+z)*scale;
+            fftTile[272+base]=(mid+rot)*scale;
+            fftTile[544+base]=(mid-rot)*scale;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        uint2 q=group.yx*16+a;
+        if(q.x<h && q.y<n){
+            [unroll]for(uint j=0;j<3;j++)writeZ((q.y+j*n)*h+q.x,fftTile[j*272+a.x*17+a.y]);
+        }
+        return;
+    }
     if(sobel==53 || sobel==54){
         // One lane computes all four outputs of the final row butterfly.
         uint n=w/4;

@@ -24,6 +24,8 @@ final class PortableVision {
     bool pairedButterflies=true;
     bool groupedRadices=true;
     bool foldTranspose=true;
+    bool radixFive=false;
+    bool tripleTranspose=true;
     bool parallelSelection=true;
     bool transposeColumns=true;
     this(Backend backend,string path){
@@ -43,6 +45,7 @@ final class PortableVision {
         Step[] steps;
         if(cosine)steps~=Step(23,w,h,inverse);
         uint pairedFlag=pairedButterflies?0x80000000u:0;
+        if(radixFive)pairedFlag|=0x20000000u;
         if(groupedRadices)pairedFlag|=0x40000000u;
         foreach(axis;0..2){
             int n=axis?h:w;
@@ -65,7 +68,7 @@ final class PortableVision {
                 }
                 int tw=flip?h:w,th=flip?w:h;
                 steps~=Step(38,tw,th,pairedFlag|cast(uint)(((parts-1)<<2)|flags));
-                steps~=Step(flip?41:(groupedRadices && !axis && parts==4?53:22),tw,th,cast(uint)(((n/parts)<<18)|(parts<<2)|flags));
+                steps~=Step(flip?(tripleTranspose && parts==3?55:41):(groupedRadices && !axis && parts==4?53:22),tw,th,cast(uint)(((n/parts)<<18)|(parts<<2)|flags));
                 continue;
             }
             for(int span=1;span<n;){

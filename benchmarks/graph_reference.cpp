@@ -194,3 +194,11 @@ API double queueAsyncRef(int w,int h,int count,uchar* inputs,uchar* output,int p
         return elapsed(t);
     }FAIL
 }
+
+API int copyP010Ref(const void* pixels,int pitch,void* target,int stride,int w,int h){
+    try{
+        G src(h+h/2,w,CV_16UC1,const_cast<void*>(pixels),pitch),dst(h+h/2,w,CV_16UC1,target,stride);
+        src.copyTo(dst,g::Stream::Null());
+        return dst.data==target?0:-1;
+    }FAIL
+}

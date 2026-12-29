@@ -194,12 +194,17 @@ struct Bridge {
         require(SUCCEEDED(device->CreateTexture2D(&d,nullptr,&texture)),"D3D11 texture creation");
         check(cudaGraphicsD3D11RegisterResource(&resource,texture.Get(),cudaGraphicsRegisterFlagsSurfaceLoadStore));
     }
-    bool next(){
+    void releaseFrame(){
         if(meta.luma){
             if(direct)check(cudaStreamSynchronize(0));
             require(unmap(decoder,(CUdeviceptr)meta.luma)==CUDA_SUCCESS,"unmap failed");
             meta.luma=nullptr;
         }
+    }
+    bool next(){
+        // In encode-only mode CPU demux may run while CUDA is still reading
+        // the previous surface. Release before parser callbacks or remapping.
+        if(!direct)releaseFrame();
         while(pending.empty()&&!ended){
             CUVIDSOURCEDATAPACKET in{};
             int rc=av_bsf_receive_packet(filter,packet);
@@ -222,10 +227,12 @@ struct Bridge {
                     in.timestamp=av_rescale_q(packet->pts,filter->time_base_out,AVRational{1,1000000});
                 }
             }
+            releaseFrame();
             auto status=parse(parser,&in);
             av_packet_unref(packet);
             require(status==CUDA_SUCCESS,problem?problem:"NVDEC parse failed");
         }
+        releaseFrame();
         if(pending.empty())return false;
         if(!direct)interop();
         auto pic=pending.front();pending.pop_front();

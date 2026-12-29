@@ -12,6 +12,8 @@ extern(C) double queueRef(int,int,int,ubyte*,ubyte*);
 enum lib="build/kiri_cuda.dll",accel="build/kiri_accel.dll";
 enum w=640,h=360;
 void tracks(bool live,bool probe=false){
+    auto diag=File("build/gap_"~(probe?"probe":live?"live":"translation")~".csv","w");
+    diag.writeln("name,method,prior,both,median_displacement,clean_comparable,within_2px");
     auto log=File(probe?"build/reentry.csv":live?"build/roundtrip.csv":"build/continuity.csv","w");
     if(!live)log.writeln("clip,method,frames,us_per_frame,seeds,visible_slots,correct,wrong,hidden_slots,false_visible,returns,first_correct,searches,reseeds");
     if(live)log.writeln("clip,method,frames,us_per_frame,seeds,final_correct,final_wrong,final_missing,hidden_slots,false_visible,first_reported,searches,reseeds");
@@ -22,14 +24,14 @@ void tracks(bool live,bool probe=false){
         auto first=Mat8.wrap(raw[0..w*h],w,h);
         auto next=Mat8(w,h);
         auto readFrame=read("build/"~(name=="bear"?"backpack":"bear")~".gray");
-        foreach(mode;probe?[-1,1,2]:[0,1,2]){
+        foreach(mode;probe?[-1,1,2]:[0,-2,1,2]){
             auto refImpl=mode==2?seqOpen():null;
             scope(exit)if(refImpl)seqClose(refImpl);
             auto gpu=mode==0?new CudaVision(accel):null;
             scope(exit)if(gpu !is null)gpu.close();
             auto plain=mode==0?gpu.trackOrb(first,ctx):null;
             scope(exit)if(plain !is null)plain.close();
-            auto anchored=mode!=0 && mode!=2?new CudaAnchorFlow(ctx,accel,first,500,30,mode==1):null;
+            auto anchored=mode!=0 && mode!=2?new CudaAnchorFlow(ctx,accel,first,500,30,mode!=-1,mode!=-2 && mode!=-1):null;
             scope(exit)if(anchored !is null)anchored.close();
             Point[] origin;
             auto tmp=new float[1500];
@@ -50,6 +52,7 @@ void tracks(bool live,bool probe=false){
                 foreach(i,ref p;dest)p=FlowResult(Point(tmp[3*i],tmp[3*i+1]),0,tmp[3*i+2]!=0);
             }
             long ns;
+            auto pre=outFlow.dup;
             int ok,wrong,hidden,falseVisible,slots,returns,firstOK,searches,reseeds;
             bool lastHidden;
             int end=cast(int)(raw.length/(w*h))-1;
@@ -76,7 +79,7 @@ void tracks(bool live,bool probe=false){
                 else if(anchored !is null)anchored.advance(next,outFlow);
                 else{
                     step(1,outFlow);
-                    if(gate.needsAnchor(outFlow)){
+                    if(gate.needsAnchor(outFlow,next)){
                         ++searches;step(2,matched);
                         bool restored=gate.restore(outFlow,matched,next);
                         if(restored || gate.suspended){
@@ -89,6 +92,37 @@ void tracks(bool live,bool probe=false){
                     }
                 }
                 ns+=timer.peek.total!"nsecs";
+                if(live && i==end-11)pre[]=outFlow[];
+                if(live && !probe && i==end+10){
+                    int both,prior;
+                    double[] errors;
+                    foreach(j,p;pre)if(p.found){
+                        prior++;
+                        if(outFlow[j].found){
+                            auto q=outFlow[j].position;
+                            errors~=sqrt((q.x-p.position.x)^^2+(q.y-p.position.y)^^2);
+                            both++;
+                        }
+                    }
+                    sort(errors);
+                    // Same source frame reached without the masked detour.
+                    // A consistency check, not manual ground truth.
+                    int comparable,consistent;
+                    if(anchored !is null){
+                        auto clean=new CudaAnchorFlow(ctx,accel,first,500,30,true,mode==1);
+                        scope(exit)clean.close();
+                        enforce(clean.origins==origin);
+                        auto refTrack=new FlowResult[origin.length];
+                        foreach(j;1..end-10+1)
+                            clean.advance(Mat8.wrap(raw[j*w*h..(j+1)*w*h],w,h),refTrack);
+                        foreach(j,q;outFlow)if(q.found && refTrack[j].found){
+                            comparable++;
+                            auto r=refTrack[j].position;
+                            consistent+=(q.position.x-r.x)^^2+(q.position.y-r.y)^^2<=4;
+                        }
+                    }
+                    diag.writefln("%s,%d,%d,%d,%.6f,%d,%d",name,mode,prior,both,both?errors[$/2]:-1,comparable,consistent);
+                }
                 int hits;
                 foreach(j,p;outFlow){
                     if(blocked){hidden++;falseVisible+=p.found;continue;}
@@ -105,10 +139,10 @@ void tracks(bool live,bool probe=false){
             }
             if(anchored !is null){searches=anchored.searches;reseeds=anchored.reseeds;if(!live)enforce(firstOK>0);}
             if(live)log.writefln("%s,%s,%d,%.2f,%d,%d,%d,%d,%d,%d,%d,%d,%d",name,
-                mode<0?"previous":["lk","anchor","opencv_cuda"][mode],frames,ns/1000./frames,origin.length,
+                mode==-2?"translation":mode<0?"previous":["lk","anchor","opencv_cuda"][mode],frames,ns/1000./frames,origin.length,
                 ok,wrong,slots-ok-wrong,hidden,falseVisible,firstOK,searches,reseeds);
             else log.writefln("%s,%s,%d,%.2f,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",name,
-                mode<0?"previous":["lk","anchor","opencv_cuda"][mode],frames,ns/1000./frames,origin.length,
+                mode==-2?"translation":mode<0?"previous":["lk","anchor","opencv_cuda"][mode],frames,ns/1000./frames,origin.length,
                 slots,ok,wrong,hidden,falseVisible,returns,firstOK,searches,reseeds);
             log.flush();
         }

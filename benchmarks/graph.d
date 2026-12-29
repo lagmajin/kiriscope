@@ -68,13 +68,13 @@ void spectrum(bool fftOnly=false){
                 auto g=new PortableVision(b,lib(b));scope(exit)g.close();
                 import std.conv : to;
                 if(mode==5){
-                    g.groupedRadices=false;
+                    g.radixFive=false;g.tripleTranspose=false;
                     filters(g,b.to!string~"_previous",w,h,input,gold,mode,log);
-                    g.groupedRadices=true;
+                    g.tripleTranspose=true;
                     if(w>3072){
-                        g.foldTranspose=false;
-                        filters(g,b.to!string~"_radix",w,h,input,gold,mode,log);
-                        g.foldTranspose=true;
+                        g.radixFive=true;
+                        filters(g,b.to!string~"_both",w,h,input,gold,mode,log);
+                        g.radixFive=false;
                     }
                 }
                 filters(g,b.to!string,w,h,input,gold,mode,log);
@@ -188,23 +188,23 @@ void pairedFFT(){
         input[2*i]=(seed>>8)/16777216.0f;input[2*i+1]=0;
     }
     auto log=File("build/paired_fft.csv","w");
-    log.writeln("backend,rep,previous_us,current_us,opencv_us");
+    log.writeln("backend,rep,previous_us,five_us,triple_us,current_us,opencv_us");
     foreach(engine;[Backend.vulkan,Backend.directX12]){
         auto g=new PortableVision(engine,lib(engine));scope(exit)g.close();
-        foreach(rep;0..20){
-            double[3] t;
-            foreach(k;0..3){
-                int mode=(rep%2?2-k:k);
-                if(mode==2){
-                    t[2]=spectralRef(w,h,input.ptr,null,gold.ptr);
-                    enforce(t[2]>0);
+        foreach(rep;0..22){
+            double[5] t;
+            foreach(k;0..5){
+                int mode=(rep+k)%5;
+                if(mode==4){
+                    t[4]=spectralRef(w,h,input.ptr,null,gold.ptr);
+                    enforce(t[4]>0);
                 }else{
-                    g.groupedRadices=mode==1;
+                    g.radixFive=(mode&1)!=0;g.tripleTranspose=(mode&2)!=0;
                     g.stageSpectrum(input,w,h);
                     t[mode]=timed({g.residentFFT();g.residentFFT(true);});
                 }
             }
-            if(rep>=2)log.writefln("%s,%d,%.2f,%.2f,%.2f",engine,rep-1,t[0],t[1],t[2]);
+            if(rep>=2)log.writefln("%s,%d,%.2f,%.2f,%.2f,%.2f,%.2f",engine,rep-1,t[0],t[1],t[2],t[3],t[4]);
         }
     }
 }
